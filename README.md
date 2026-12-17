@@ -70,3 +70,7 @@ docs/       目标验收表、开发记录、架构说明
 - `invoke --timeout` 默认 60 000 ms，超时后代码不会被中断，迟到结果会被丢弃。
 - `.eprj3` 与编辑器双向同步：编辑器保存立即落盘，直接改磁盘文件编辑器会自动重载。
 - PowerShell 无法直接捕获该程序的 stdout，需使用管道或 `Start-Process -RedirectStandardOutput`。
+
+## 许可证
+
+本项目以 [Apache License 2.0](LICENSE) 开源，Copyright 2026 bingtianyi。
