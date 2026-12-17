@@ -1,0 +1,52 @@
+{
+  "schema": "jlceda-ground-truth/1",
+  "caseId": "case1-quickstart-baseline",
+  "role": "false-positive-baseline",
+  "title": "官方示例工程_快速入门（波形变换电路）",
+  "purpose": "误报基线：用于测量审查引擎在正常设计上的误报条数。",
+  "source": {
+    "origin": "嘉立创EDA 专业版客户端自带示例工程",
+    "file": "example-projects/示例工程_快速入门.eprj2",
+    "note": "官方随客户端分发的公开示例，不含任何第三方或内部资料。"
+  },
+  "topology": "topology.json",
+  "review": {
+    "status": "pending_human_review",
+    "reviewedBy": null,
+    "reviewedAt": null,
+    "warning": "本文件的 hazards 尚未经人工确认。review.status 不为 approved 时，评测结果只能用于回归对比，不能作为召回率/误报率的正式结论。"
+  },
+  "hazards": [],
+  "expected": {
+    "hazardCount": 0,
+    "maxAcceptableFalsePositives": 3,
+    "rationale": "该工程是官方教学示例，器件选型与连接为常规做法。基线板的作用是测量误报，因此预期隐患数为 0；实际取值须由人工复核后确认。"
+  },
+  "openQuestions": [
+    {
+      "id": "Q1",
+      "topic": "U3（TL072CP）未使用通道悬空",
+      "detail": "U3 是双运放，第 2 路（引脚 5 IN2+ / 6 IN2- / 7 OUT2）三个引脚全部悬空，未接任何网络。",
+      "whyItMatters": "多数运放手册要求未使用通道的输入端接确定电平（通常接 GND 或 VCC/2），悬空输入可能因偏置电流漂移导致该通道输出饱和、进而增加静态功耗。是否构成隐患取决于：① 该通道是否完全不影响功能与功耗预算；② 手册对该情形的具体规定。",
+      "candidateCategory": "decoupling_insufficient",
+      "candidateCategoryNote": "当前 taxonomy 中没有「未使用通道处理」这一类，若确认为隐患需先补充类别。",
+      "resolution": null
+    },
+    {
+      "id": "Q2",
+      "topic": "电源轨标称电压无法从网络名推断",
+      "detail": "VCC 与 VCC_IN 两个电源轨的网络名不含电压数值。U1 是 DB301V-5.0-2P-BU-P（从型号看疑似 5.0V 稳压/整流模块），若能确认其输出电压，即可为 VCC 定出标称值。",
+      "whyItMatters": "跨电压域直连与超额定值两类隐患的判定都依赖电源轨标称电压。取不到时引擎必须输出「依据不足」，因此需明确本板在这两类上的预期行为。",
+      "candidateCategory": null,
+      "resolution": null
+    },
+    {
+      "id": "Q3",
+      "topic": "C6 / C8 额定 250V 而 VCC 轨电压远低于此",
+      "detail": "C6、C8（LW100M2501017PV4）额定电压 250V，接在 VCC 相关网络上，属于额定值远高于实际工作电压。",
+      "whyItMatters": "这是「额定值充裕」而非隐患，但需确认它不会被引擎误报为异常。同时它可作为「DC-Bias 降额」检查的对照样例：额定 250V 的 MLCC 在低偏置下几乎无衰减。",
+      "candidateCategory": null,
+      "resolution": null
+    }
+  ]
+}
