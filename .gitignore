@@ -40,3 +40,6 @@ Thumbs.db
 
 # 评测报告产物（可重新生成）
 /eval/out/
+
+# 引擎生成的 findings（可由 run_eval.js 重新生成）
+/cases/*/findings.json
