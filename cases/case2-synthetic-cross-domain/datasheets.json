@@ -1,0 +1,36 @@
+{
+  "schema": "jlceda-datasheets/1",
+  "note": "合成手册参数，仅用于规则验证。source 字段是可核验出处格式的示例。",
+  "components": {
+    "U2": {
+      "parameters": {
+        "input_voltage_abs_max": {
+          "parameterClass": "abs_max",
+          "parameter": "Input Voltage (Absolute Maximum)",
+          "value": 1.98,
+          "max": 1.98,
+          "unit": "V",
+          "pin": "3",
+          "table": "Absolute Maximum Ratings",
+          "page": 4,
+          "source": "SYN-SENSOR-1V8 手册 第 4 页 Absolute Maximum Ratings"
+        }
+      }
+    },
+    "U3": {
+      "parameters": {
+        "input_voltage_abs_max": {
+          "parameterClass": "abs_max",
+          "parameter": "Input Voltage (Absolute Maximum)",
+          "value": 5.5,
+          "max": 5.5,
+          "unit": "V",
+          "pin": "3",
+          "table": "Absolute Maximum Ratings",
+          "page": 3,
+          "source": "SYN-LOGIC-3V3 手册 第 3 页 Absolute Maximum Ratings"
+        }
+      }
+    }
+  }
+}

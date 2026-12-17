@@ -1,0 +1,43 @@
+{
+  "schema": "jlceda-ground-truth/1",
+  "caseId": "case2-synthetic-cross-domain",
+  "role": "recall-benchmark",
+  "title": "合成案例：跨电压域直连（规则验证用）",
+  "purpose": "验证审查引擎能在 ground truth 完全已知的前提下抓到跨电压域直连隐患，并正确放行对照连接。",
+  "source": {
+    "origin": "由 scripts/make_synthetic_case.js 生成的合成拓扑",
+    "synthetic": true,
+    "note": "本案例不是真实工程，不对应任何真实产品或设计缺陷。构造它的唯一目的是验证规则逻辑正确 —— 因为 case1（官方示例工程）实测不存在跨电压域连接，只能测误报、测不了召回。器件型号 SYN-* 为虚构，手册参数为构造值。"
+  },
+  "topology": "topology.json",
+  "datasheets": "datasheets.json",
+  "review": {
+    "status": "approved",
+    "reviewedBy": "构造时即确定（合成案例，隐患由构造决定）",
+    "reviewedAt": "2026-12-17",
+    "warning": null
+  },
+  "hazards": [
+    {
+      "id": "H1",
+      "category": "cross_domain_direct_connect",
+      "severity": "high",
+      "components": ["U1", "U2"],
+      "pins": ["U1.3", "U2.3"],
+      "nets": ["SIG_TO_1V8"],
+      "description": "U1 工作在 3.3V 域，其输出引脚 U1.3 经网络 SIG_TO_1V8 直接驱动 U2.3；U2 工作在 1.8V 域，该引脚绝对最大输入电压为 1.98V（手册第 4 页 Absolute Maximum Ratings），3.3V 超出 67%，存在器件损坏风险。"
+    }
+  ],
+  "expected": {
+    "hazardCount": 1,
+    "clearedChecks": [
+      {
+        "net": "SIG_TO_3V3",
+        "devices": ["U1", "U3"],
+        "reason": "U1 与 U3 同处 3V3 域，跨电压域规则不适用；用于验证引擎不会把同域连接误判为隐患。"
+      }
+    ],
+    "rationale": "合成案例的 ground truth 由构造方式直接决定，不存在人工标注争议：U1.3→U2.3 是唯一跨域连接且必然越限，U1.4→U3.3 是同域对照。"
+  },
+  "openQuestions": []
+}

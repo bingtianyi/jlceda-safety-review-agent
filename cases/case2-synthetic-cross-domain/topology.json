@@ -1,0 +1,222 @@
+{
+  "schema": "jlceda-topology/1",
+  "extractedAt": "2026-12-17T12:29:48.881Z",
+  "editorVersion": "synthetic-generator",
+  "project": {
+    "uuid": "synthetic-case2",
+    "friendlyName": "合成案例：跨电压域直连（规则验证用）",
+    "pageUuids": []
+  },
+  "stats": {
+    "componentCount": 3,
+    "pinCount": 10,
+    "connectedPinCount": 10,
+    "floatingPinCount": 0,
+    "netCount": 5,
+    "componentsWithDatasheet": 0,
+    "canvas": {
+      "available": false
+    }
+  },
+  "components": [
+    {
+      "uniqueId": "syn_u1",
+      "designator": "U1",
+      "deviceName": "SYN-MCU-3V3",
+      "manufacturer": "SYNTHETIC",
+      "manufacturerPart": "SYN-MCU-3V3",
+      "supplierPart": null,
+      "datasheet": null,
+      "pinCount": 4,
+      "props": {
+        "Designator": "U1",
+        "DeviceName": "SYN-MCU-3V3",
+        "Description": "合成器件：3.3V 域 MCU（仅用于规则验证，非真实型号）"
+      }
+    },
+    {
+      "uniqueId": "syn_u2",
+      "designator": "U2",
+      "deviceName": "SYN-SENSOR-1V8",
+      "manufacturer": "SYNTHETIC",
+      "manufacturerPart": "SYN-SENSOR-1V8",
+      "supplierPart": null,
+      "datasheet": null,
+      "pinCount": 3,
+      "props": {
+        "Designator": "U2",
+        "DeviceName": "SYN-SENSOR-1V8",
+        "Description": "合成器件：1.8V 域传感器（仅用于规则验证，非真实型号）"
+      }
+    },
+    {
+      "uniqueId": "syn_u3",
+      "designator": "U3",
+      "deviceName": "SYN-LOGIC-3V3",
+      "manufacturer": "SYNTHETIC",
+      "manufacturerPart": "SYN-LOGIC-3V3",
+      "supplierPart": null,
+      "datasheet": null,
+      "pinCount": 3,
+      "props": {
+        "Designator": "U3",
+        "DeviceName": "SYN-LOGIC-3V3",
+        "Description": "合成器件：3.3V 域逻辑器件（仅用于规则验证，非真实型号）"
+      }
+    }
+  ],
+  "nets": [
+    {
+      "name": "3V3",
+      "pinCount": 2,
+      "pins": [
+        {
+          "designator": "U1",
+          "pinNumber": "1",
+          "pinName": "VDD"
+        },
+        {
+          "designator": "U3",
+          "pinNumber": "1",
+          "pinName": "VDD"
+        }
+      ]
+    },
+    {
+      "name": "GND",
+      "pinCount": 3,
+      "pins": [
+        {
+          "designator": "U1",
+          "pinNumber": "2",
+          "pinName": "GND"
+        },
+        {
+          "designator": "U2",
+          "pinNumber": "2",
+          "pinName": "GND"
+        },
+        {
+          "designator": "U3",
+          "pinNumber": "2",
+          "pinName": "GND"
+        }
+      ]
+    },
+    {
+      "name": "SIG_TO_1V8",
+      "pinCount": 2,
+      "pins": [
+        {
+          "designator": "U1",
+          "pinNumber": "3",
+          "pinName": "OUT"
+        },
+        {
+          "designator": "U2",
+          "pinNumber": "3",
+          "pinName": "IN"
+        }
+      ]
+    },
+    {
+      "name": "SIG_TO_3V3",
+      "pinCount": 2,
+      "pins": [
+        {
+          "designator": "U1",
+          "pinNumber": "4",
+          "pinName": "OUT"
+        },
+        {
+          "designator": "U3",
+          "pinNumber": "3",
+          "pinName": "IN"
+        }
+      ]
+    },
+    {
+      "name": "1V8",
+      "pinCount": 1,
+      "pins": [
+        {
+          "designator": "U2",
+          "pinNumber": "1",
+          "pinName": "VDD"
+        }
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "designator": "U1",
+      "pinNumber": "1",
+      "pinName": "VDD",
+      "net": "3V3",
+      "pinClass": null
+    },
+    {
+      "designator": "U1",
+      "pinNumber": "2",
+      "pinName": "GND",
+      "net": "GND",
+      "pinClass": null
+    },
+    {
+      "designator": "U1",
+      "pinNumber": "3",
+      "pinName": "OUT",
+      "net": "SIG_TO_1V8",
+      "pinClass": null
+    },
+    {
+      "designator": "U1",
+      "pinNumber": "4",
+      "pinName": "OUT",
+      "net": "SIG_TO_3V3",
+      "pinClass": null
+    },
+    {
+      "designator": "U2",
+      "pinNumber": "1",
+      "pinName": "VDD",
+      "net": "1V8",
+      "pinClass": null
+    },
+    {
+      "designator": "U2",
+      "pinNumber": "2",
+      "pinName": "GND",
+      "net": "GND",
+      "pinClass": null
+    },
+    {
+      "designator": "U2",
+      "pinNumber": "3",
+      "pinName": "IN",
+      "net": "SIG_TO_1V8",
+      "pinClass": null
+    },
+    {
+      "designator": "U3",
+      "pinNumber": "1",
+      "pinName": "VDD",
+      "net": "3V3",
+      "pinClass": null
+    },
+    {
+      "designator": "U3",
+      "pinNumber": "2",
+      "pinName": "GND",
+      "net": "GND",
+      "pinClass": null
+    },
+    {
+      "designator": "U3",
+      "pinNumber": "3",
+      "pinName": "IN",
+      "net": "SIG_TO_3V3",
+      "pinClass": null
+    }
+  ]
+}
