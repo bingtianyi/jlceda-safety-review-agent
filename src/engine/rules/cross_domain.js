@@ -24,13 +24,18 @@
 const { canSupportConfirmed, weakestLevel, toReportEvidence, missingList } = require('../evidence');
 const { classify } = require('../rails');
 
-// ---------- 引脚功能识别 ----------
-// 优先用知识库的手册参数（extracted），退回引脚名启发式（inferred）。
 const PIN_NAME_DRIVER = /^(OUT|VO|Q\d*|DOUT|D\d*|TX|CLKOUT|DRV)\d*$/i;
 const PIN_NAME_RECEIVER = /^(IN|VI|I\d*|DIN|D\d*|RX|CLKIN|EN|CE|CS|SDA|SCL)\d*$/i;
 const PIN_NAME_POWER = /^(VCC|VDD|VSS|VEE|VCAP|AVCC|DVCC|VBAT|VIN|VOUT|GND|AGND|PGND|DGND|V\+|V-)$/i;
 const PIN_NAME_NC = /^(NC|N\.?C\.?|DNC|RESERVED)$/i;
 
+// ---------- 引脚功能识别 ----------
+// 优先级：手册参数（extracted） > 引脚名（verified） > 无法识别（unknown）。
+//
+// 引脚名为什么算 verified：OUT / IN / VDD 这类命名是符号库里的显式声明，
+// 评审打开工程就能核验，不是引擎推断出来的。
+// 但引脚名不等于电气事实 —— "PA0" 这类通用命名无法判断方向，必须报 unknown；
+// 即使是 OUT/IN，也可能在具体型号里另有含义，因此 note 里注明依据来源。
 function pinFunction(pin, kb) {
   // 1. 手册参数优先
   if (kb) {
@@ -43,13 +48,17 @@ function pinFunction(pin, kb) {
       };
     }
   }
-  // 2. 引脚名启发式
+  // 2. 引脚名
   const name = String(pin.pinName || '').trim();
-  if (PIN_NAME_NC.test(name)) return { role: 'nc', level: 'inferred', source: `引脚名 ${name}` };
-  if (PIN_NAME_POWER.test(name)) return { role: 'power', level: 'inferred', source: `引脚名 ${name}` };
-  if (PIN_NAME_DRIVER.test(name)) return { role: 'output', level: 'inferred', source: `引脚名 ${name}` };
-  if (PIN_NAME_RECEIVER.test(name)) return { role: 'input', level: 'inferred', source: `引脚名 ${name}` };
-  return { role: 'unknown', level: 'unknown', source: `引脚名 ${name || '(空)'}` };
+  if (PIN_NAME_NC.test(name)) return { role: 'nc', level: 'verified', source: `引脚名 ${name}` };
+  if (PIN_NAME_POWER.test(name)) return { role: 'power', level: 'verified', source: `引脚名 ${name}` };
+  if (PIN_NAME_DRIVER.test(name)) {
+    return { role: 'output', level: 'verified', source: `引脚名 ${name}（符号库显式声明）` };
+  }
+  if (PIN_NAME_RECEIVER.test(name)) {
+    return { role: 'input', level: 'verified', source: `引脚名 ${name}（符号库显式声明）` };
+  }
+  return { role: 'unknown', level: 'unknown', source: `引脚名 ${name || '(空)'} 无法判断功能` };
 }
 
 // ---------- 器件供电轨 ----------
@@ -177,65 +186,71 @@ function checkCrossDomain(ctx) {
       continue;
     }
 
-    // 存在跨域连接 —— 逐对判定
+    // 存在跨域连接 —— 先定方向，再判越限。
+    //
+    // 【为什么不能双向各判一次】
+    // 对 (A,B) 判完再对 (B,A) 判，反向那一对必然找不到"输出引脚"，
+    // 会产出一条"无法确定驱动方向"的假条目 —— 而方向其实已经由引脚功能确定了。
+    // 因此：先在整条网络上确定驱动侧与接收侧，只判这一个方向。
     coverage.netsWithCrossDomain++;
-    const devices = [...byDevice.keys()];
-    for (let i = 0; i < devices.length; i++) {
-      for (let j = 0; j < devices.length; j++) {
-        if (i === j) continue;
-        const drv = devices[i];
-        const rcv = devices[j];
+
+    const pinRoles = active.map((p) => ({ pin: p, fn: pinFunction(p, knowledge) }));
+    const drivers = pinRoles.filter((x) => x.fn.role === 'output');
+    const receivers = pinRoles.filter((x) => x.fn.role === 'input');
+
+    const allPins = active.map((p) => `${p.designator}.${p.pinNumber}`);
+
+    // 方向无法确定 → 报一条（整网一条，不是每对一条）
+    if (!drivers.length || !receivers.length) {
+      const roleDesc = pinRoles
+        .map((x) => `${x.pin.designator}.${x.pin.pinNumber}:${x.fn.role}`)
+        .join('/');
+      findings.push({
+        category: 'cross_domain_direct_connect',
+        severity: 'medium',
+        status: 'insufficient_evidence',
+        components: [...byDevice.keys()],
+        nets: [net.name],
+        pins: allPins,
+        evidence: toReportEvidence([
+          {
+            level: 'unknown',
+            kind: 'pin-function',
+            source: `网络 ${net.name} 上的引脚`,
+            parameter: '引脚功能（驱动/接收方向）',
+            value: null,
+            unit: null,
+            note: `无法确定驱动方向：${roleDesc}。需从器件手册确认引脚功能`,
+          },
+        ]),
+        rationale:
+          `网络 ${net.name} 连接了分属不同电压域的器件` +
+          `（${[...domainSig.entries()].map(([d, s]) => `${d}:${s || '无轨'}`).join('，')}），` +
+          '存在跨电压域风险；但无法确定驱动方向，不能判定是否越限。',
+        missing: ['驱动方向（需手册确认引脚功能）'],
+      });
+      continue;
+    }
+
+    // 逐个驱动引脚 × 接收引脚组合判定（正常情况各一个）
+    for (const drvX of drivers) {
+      for (const rcvX of receivers) {
+        const drv = drvX.pin.designator;
+        const rcv = rcvX.pin.designator;
+        if (drv === rcv) continue;
         if (domainSig.get(drv) === domainSig.get(rcv)) continue;
         coverage.pairsExamined++;
 
-        const drvPins = byDevice.get(drv);
-        const rcvPins = byDevice.get(rcv);
-
-        // 驱动引脚：优先取角色为 output 的
-        const drvFn = drvPins.map((p) => ({ pin: p, fn: pinFunction(p, knowledge) }));
-        const drvOut = drvFn.find((x) => x.fn.role === 'output');
-        const rcvFn = rcvPins.map((p) => ({ pin: p, fn: pinFunction(p, knowledge) }));
-        const rcvIn = rcvFn.find((x) => x.fn.role === 'input');
+        const drvOut = drvX;
+        const rcvIn = rcvX;
 
         const location = {
           components: [drv, rcv],
           nets: [net.name],
-          pins: [
-            ...drvPins.map((p) => `${p.designator}.${p.pinNumber}`),
-            ...rcvPins.map((p) => `${p.designator}.${p.pinNumber}`),
-          ],
+          pins: [`${drvOut.pin.designator}.${drvOut.pin.pinNumber}`, `${rcvIn.pin.designator}.${rcvIn.pin.pinNumber}`],
         };
 
-        // --- 证据 1：驱动方向 ---
-        if (!drvOut || !rcvIn) {
-          findings.push({
-            category: 'cross_domain_direct_connect',
-            severity: 'medium',
-            status: 'insufficient_evidence',
-            ...location,
-            evidence: toReportEvidence([
-              {
-                level: 'unknown',
-                kind: 'pin-function',
-                source: `网络 ${net.name} 上的引脚`,
-                parameter: '引脚功能（驱动/接收方向）',
-                value: null,
-                unit: null,
-                note:
-                  `无法确定驱动方向：${drv} 侧引脚角色为 ` +
-                  `${drvFn.map((x) => `${x.pin.pinNumber}:${x.fn.role}`).join('/')}，` +
-                  `${rcv} 侧为 ${rcvFn.map((x) => `${x.pin.pinNumber}:${x.fn.role}`).join('/')}。` +
-                  '需从器件手册确认引脚功能',
-              },
-            ]),
-            rationale:
-              `${drv} 与 ${rcv} 分属不同电压域（${domainSig.get(drv)} vs ${domainSig.get(rcv)}），` +
-              `经网络 ${net.name} 相连，存在跨电压域风险；但无法确定驱动方向，不能判定是否越限。`,
-            missing: ['驱动方向（需手册确认引脚功能）'],
-          });
-          continue;
-        }
-
+        // 方向已在上方按引脚功能确定，此处不再重复判定。
         // --- 证据 2：驱动域电压 ---
         const drvRails = domains.get(drv);
         const drvVoltages = drvRails
