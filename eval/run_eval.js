@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 
-// 评测总入口：先自检匹配器，再跑全部案例。
+// 评测总入口：先自检匹配器，再跑引擎，最后评测全部案例。
 //
 // 用法：
-//   node eval/run_eval.js                    # 自检 + 全部案例
+//   node eval/run_eval.js                    # 自检 + 引擎 + 全部案例
 //   node eval/run_eval.js --case <dir>       # 只跑一个案例
 //   node eval/run_eval.js --no-selftest      # 跳过自检
+//   node eval/run_eval.js --no-engine        # 跳过引擎，只评测已有 findings.json
 //   node eval/run_eval.js --out <dir>        # 报告输出目录（默认 eval/out）
 //   node eval/run_eval.js --strict           # GT 未 approved 时也以非零码退出
 //
@@ -17,6 +18,11 @@
 //
 // 设计意图：骨架阶段就要能跑通。零 finding、零 GT 都必须出完整报告，
 // 这样后续引擎每改一版都能立刻看到指标变化，而不是等做完才有数。
+//
+// 【为什么默认跑引擎】
+// 骨架阶段没有 findings.json，跑出"召回 0%"是合理的（引擎还不存在）。
+// 引擎实现之后，如果仍只评测已有的 findings.json，汇总里的 0% 会与单独跑的结果矛盾，
+// 让人误以为引擎召回是 0。因此默认先用引擎生成 findings 再评测。
 
 const fs = require('fs');
 const path = require('path');
@@ -35,6 +41,7 @@ const opt = (name) => {
 const outDir = opt('--out') || path.join(REPO, 'eval', 'out');
 const onlyCase = opt('--case');
 const skipSelftest = flag('--no-selftest');
+const skipEngine = flag('--no-engine');
 const strict = flag('--strict');
 
 let exitCode = 0;
@@ -92,8 +99,27 @@ for (const dir of caseDirs) {
 
   const gt = JSON.parse(fs.readFileSync(path.join(dir, 'ground_truth.json'), 'utf8'));
   const findingsPath = path.join(dir, 'findings.json');
-  const hasFindings = fs.existsSync(findingsPath);
   const caseOut = path.join(outDir, caseId);
+
+  // 先跑引擎生成 findings。找不到 topology.json 时跳过（案例可能只有 GT）。
+  let engineRan = false;
+  if (!skipEngine && fs.existsSync(path.join(dir, 'topology.json'))) {
+    try {
+      const { review } = require('../src/engine/review');
+      const result = review(dir);
+      fs.writeFileSync(findingsPath, JSON.stringify(result, null, 2), 'utf8');
+      engineRan = true;
+      const c = result.counts;
+      console.log(
+        `  引擎: 结论 ${c.total}（confirmed ${c.confirmed} / 依据不足 ${c.insufficient}），已排除 ${c.cleared}`
+      );
+    } catch (e) {
+      console.error(`  引擎运行失败: ${e.message}`);
+      exitCode = Math.max(exitCode, 1);
+    }
+  }
+
+  const hasFindings = fs.existsSync(findingsPath);
 
   const reportArgs = [path.join(__dirname, 'report.js'), dir, '--out', caseOut];
   if (hasFindings) reportArgs.push('--findings', findingsPath);
@@ -122,7 +148,11 @@ for (const dir of caseDirs) {
         `召回 ${pct(r.metrics.recall)} | 加权召回 ${pct(r.metrics.weightedRecall)} | ` +
         `依据可核验 ${pct(r.metrics.evidenceRate)} | 依据不足 ${r.counts.insufficient} | 非法 ${r.counts.invalid}`
     );
-    console.log(`  findings.json: ${hasFindings ? '有' : '无（骨架阶段，零结论）'}`);
+    console.log(
+      `  findings.json: ${
+        engineRan ? '本轮由引擎生成' : hasFindings ? '沿用已有' : '无（零结论）'
+      }`
+    );
     console.log(`  GT 状态: ${reviewStatus || '未标注'}${approved ? '' : '  ← 不可作为正式结论'}`);
     summary.push({ caseId, approved, result: r, hasFindings });
   }
