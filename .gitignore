@@ -34,3 +34,6 @@ exports/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 实测临时产物（探测输出、落盘网表、BOM）
+/tmp/
