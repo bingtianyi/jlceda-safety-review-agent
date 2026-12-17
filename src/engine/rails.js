@@ -43,6 +43,8 @@ function classify(designator, props) {
 // 自动生成的网络名（$1Nxxxx）一律不视为电源轨。
 const RAIL_PATTERNS = [
   { re: /^GND$|^AGND$|^PGND$|^DGND$|^VSS$|^GROUND$|^EARTH$/i, kind: 'ground' },
+  // 3V3 / 1V8 / 5V0 —— 板级最常见的轨命名，数值即标称电压
+  { re: /^\d+V\d+$/i, kind: 'rail' },
   { re: /^V(CC|DD|BAT|BUS|IN|OUT|SYS|EXT|REF)[_-]?\d*(\.\d+)?$/i, kind: 'rail' },
   { re: /^(\+|-)\s*\d+(\.\d+)?\s*V$/i, kind: 'rail' },
   { re: /^\d+(\.\d+)?\s*V$/i, kind: 'rail' },
@@ -71,13 +73,13 @@ function voltageFromName(name) {
     return {
       value: v,
       evidence: makeEvidence({
-        level: 'inferred',
+        level: 'verified',
         kind: 'net-name',
         source: `网络名 ${n}`,
         parameter: '标称电压',
         value: v,
         unit: 'V',
-        note: '由网络命名约定推断，未经器件手册或电源规格确认',
+        note: '依据网络命名约定（设计者在工程中的显式声明）；网络名可能被写错，未经手册或电源规格确认',
       }),
     };
   }
@@ -88,13 +90,13 @@ function voltageFromName(name) {
     return {
       value: v,
       evidence: makeEvidence({
-        level: 'inferred',
+        level: 'verified',
         kind: 'net-name',
         source: `网络名 ${n}`,
         parameter: '标称电压',
         value: v,
         unit: 'V',
-        note: '由网络命名约定推断，未经器件手册或电源规格确认',
+        note: '依据网络命名约定（设计者在工程中的显式声明）；网络名可能被写错，未经手册或电源规格确认',
       }),
     };
   }
