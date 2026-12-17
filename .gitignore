@@ -1,0 +1,36 @@
+# 密钥与凭证
+.env
+.env.*
+*.key
+*.pem
+secrets/
+config/models.local.yaml
+config/*.local.*
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 运行时输出
+out/
+tmp/
+*.log
+logs/
+
+# EDA 本地导出与临时文件
+exports/
+*.epro2
+*.eprj2
+*.zip
+~$*
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
