@@ -76,13 +76,16 @@ const SI_PREFIX = {
 // 允许的基本单位。词头 + 这些单位之一才做换算；只有词头没有单位（如 "100n"）无法确定基本单位。
 const BASE_UNITS = /^(V|A|W|F|H|Ω|ohm|Hz|s|C|°C)$/i;
 
-// 把 "100nF" / "4.5V" / "17.5A" 解析成数值（基本单位）。
+// 把 "100nF" / "4.5V" / "17.5A" / "300°C/W" 解析成数值（基本单位）。
 // 返回 { value, unit } 或 null。
+//
+// 单位部分允许复合单位（如 °C/W、mΩ·m），因为热阻等参数必须带斜杠。
+// 但仍要求"数字 + 可识别单位"的结构，无法确定量级时返回 null —— 不猜。
 function parseQuantity(token) {
   const s = String(token == null ? '' : token).trim();
   if (!s) return null;
 
-  const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([pnuμmkKMG])?\s*([A-Za-zΩ°]+)?$/);
+  const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([pnuμmkKMG])?\s*([A-Za-zΩ°][A-Za-zΩ°/·]*)?$/);
   if (!m) return null;
 
   const num = parseFloat(m[1]);
@@ -105,6 +108,10 @@ function parseQuantity(token) {
   return { value: Number((num * factor).toPrecision(12)), unit };
 }
 
+// 区间分隔符。手册常见写法：~ ～ to – — .. 以及带空格的短横。
+// 裸短横不带空格时不作为分隔符 —— 否则 "-55-175" 与负号无法区分。
+const RANGE_SEP = '(?:[~～–—]|\\.{2,}|\\bto\\b|\\s-\\s)';
+
 function parseRange(raw) {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return null;
@@ -112,8 +119,8 @@ function parseRange(raw) {
   // 复合值：取第一段（单电源部分），其余保留在 raw 里供人工核对
   const first = s.split(/[,;]/)[0].trim();
 
-  // 形如 4.5V~16V / -30~+120 / 7~36 / 10nF~1uF
-  let m = first.match(/^(\S+?)\s*[~～]\s*(\S+)$/);
+  // 形如 4.5V~16V / -30~+120 / 7~36 / 10nF~1uF / -55 to +175°C
+  const m = first.match(new RegExp(`^(\\S+?)\\s*${RANGE_SEP}\\s*(\\S+)$`));
   if (m) {
     const a = parseQuantity(m[1]);
     const b = parseQuantity(m[2]);
@@ -123,13 +130,13 @@ function parseRange(raw) {
   }
 
   // 形如 ±18V / ±3.5
-  m = first.match(/^±\s*(.+)$/);
-  if (m) {
-    const v = parseQuantity(m[1]);
+  const pm = first.match(/^±\s*(.+)$/);
+  if (pm) {
+    const v = parseQuantity(pm[1]);
     if (v && Number.isFinite(v.value)) return { min: -v.value, max: v.value, raw: s };
   }
 
-  // 单一数值：50V / 17.5A / 100nF
+  // 单一数值：50V / 17.5A / 100nF / 300°C/W
   const single = parseQuantity(first);
   if (single && Number.isFinite(single.value)) {
     return { min: null, max: single.value, raw: s };
