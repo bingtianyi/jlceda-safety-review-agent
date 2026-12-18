@@ -325,6 +325,50 @@ test('归一化能容忍抽取文本的间距噪声', () => {
   assert.ok(norm.includes(normalize('500 | mW')), '间距差异应被归一化吸收');
 });
 
+// ---------- 分块 ----------
+console.log('');
+console.log('分块（不得丢页）');
+
+const { chunkPages } = require('../src/datasheet/extract');
+
+test('不分块时只有一块', () => {
+  const c = chunkPages(PAGES, 120000);
+  assert.strictEqual(c.length, 1);
+  assert.strictEqual(c[0].length, PAGES.length);
+});
+
+test('上限很小时分多块，且覆盖全部页、无重复无遗漏', () => {
+  for (const limit of [200, 500, 1000, 2000]) {
+    const c = chunkPages(PAGES, limit);
+    const flat = c.flat().map((p) => p.page);
+    const expected = PAGES.map((p) => p.page);
+    assert.deepStrictEqual(
+      [...flat].sort((a, b) => a - b),
+      expected,
+      `上限 ${limit} 时页集合不一致`
+    );
+    assert.strictEqual(new Set(flat).size, flat.length, `上限 ${limit} 时有页被重复分块`);
+  }
+});
+
+test('单页超限时单独成块，不会被静默丢弃', () => {
+  const tiny = [{ page: 1, text: 'x'.repeat(5000) }, { page: 2, text: 'y' }];
+  const c = chunkPages(tiny, 100);
+  const flat = c.flat().map((p) => p.page);
+  assert.deepStrictEqual(flat, [1, 2], '超限页仍须出现在分块结果中');
+});
+
+test('分块后每块都带页码标记，校验器仍能按页回查', () => {
+  const { renderForPrompt } = require('../src/datasheet/totext');
+  const c = chunkPages(PAGES, 500);
+  for (const chunk of c) {
+    const text = renderForPrompt(chunk, { maxChars: 1e9 });
+    for (const p of chunk) {
+      assert.ok(text.includes(`[[PAGE ${p.page}]]`), `第 ${p.page} 页缺少页码标记`);
+    }
+  }
+});
+
 // ---------- 汇总 ----------
 console.log('');
 console.log(`通过 ${passed} / ${passed + failures.length}`);
