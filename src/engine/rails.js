@@ -16,28 +16,7 @@
 //   3. 都没有                            → unknown
 
 const { makeEvidence } = require('./evidence');
-
-// ---------- 器件分类 ----------
-const DESIGNATOR_CLASS = {
-  R: 'resistor', C: 'capacitor', L: 'inductor', D: 'diode', LED: 'led',
-  Q: 'transistor', U: 'ic', DC: 'connector', P: 'connector', J: 'connector',
-  CON: 'connector', SW: 'switch', S: 'switch', F: 'fuse', FB: 'ferrite',
-  X: 'crystal', Y: 'crystal', T: 'transformer',
-};
-
-function classify(designator, props) {
-  const m = String(designator || '').match(/^([A-Za-z]+)/);
-  const prefix = m ? m[1].toUpperCase() : '';
-  for (const key of ['LED', 'CON', 'FB', 'SW', 'DC']) {
-    if (prefix === key) return DESIGNATOR_CLASS[key];
-  }
-  if (DESIGNATOR_CLASS[prefix]) return DESIGNATOR_CLASS[prefix];
-  const desc = String((props && props.Description) || '') + String((props && props['LCSC Part Name']) || '');
-  if (/电容|capacitor/i.test(desc)) return 'capacitor';
-  if (/电阻|resistor/i.test(desc)) return 'resistor';
-  if (/电感|inductor/i.test(desc)) return 'inductor';
-  return 'unknown';
-}
+const { classify, DESIGNATOR_CLASS } = require('./classify');
 
 // ---------- 电源轨识别 ----------
 // 自动生成的网络名（$1Nxxxx）一律不视为电源轨。

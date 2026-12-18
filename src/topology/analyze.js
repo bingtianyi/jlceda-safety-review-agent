@@ -34,43 +34,9 @@ if (topo.schema !== 'jlceda-topology/1') {
 }
 
 // ---------- 器件分类 ----------
-// 依据位号首字母 + 器件属性判断类型。位号前缀是工程惯例，属性是补充。
-const DESIGNATOR_CLASS = {
-  R: 'resistor',
-  C: 'capacitor',
-  L: 'inductor',
-  D: 'diode',
-  LED: 'led',
-  Q: 'transistor',
-  U: 'ic',
-  DC: 'connector',
-  P: 'connector',
-  J: 'connector',
-  CON: 'connector',
-  SW: 'switch',
-  S: 'switch',
-  F: 'fuse',
-  FB: 'ferrite',
-  X: 'crystal',
-  Y: 'crystal',
-  T: 'transformer',
-};
-
-function classify(designator, props) {
-  const m = String(designator).match(/^([A-Za-z]+)/);
-  const prefix = m ? m[1].toUpperCase() : '';
-  // 长前缀优先（LED / CON / FB / SW）
-  for (const key of ['LED', 'CON', 'FB', 'SW', 'DC']) {
-    if (prefix === key) return DESIGNATOR_CLASS[key];
-  }
-  if (DESIGNATOR_CLASS[prefix]) return DESIGNATOR_CLASS[prefix];
-  // 属性兜底
-  const desc = String(props.Description || '') + String(props['LCSC Part Name'] || '');
-  if (/电容|capacitor/i.test(desc)) return 'capacitor';
-  if (/电阻|resistor/i.test(desc)) return 'resistor';
-  if (/电感|inductor/i.test(desc)) return 'inductor';
-  return 'unknown';
-}
+// 分类逻辑收敛在 src/engine/classify.js —— analyze.js 与 rails.js 共用同一份，
+// 避免两处实现漂移导致同一器件在不同模块得到不同类别。
+const { classify, DESIGNATOR_CLASS } = require('../engine/classify');
 
 const componentByDesignator = new Map();
 for (const c of topo.components) {
