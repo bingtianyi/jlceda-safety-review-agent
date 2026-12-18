@@ -1,0 +1,343 @@
+'use strict';
+
+// 手册参数抽取器 —— 大模型在本项目中的唯一职责边界。
+//
+// 【职责边界：模型只抽取，不判定】
+//   模型做：读手册 → 找出词表里某个参数的值 → 报告出处与原文
+//   模型不做：判断这个值是否构成隐患、换算量级、推断缺失值
+//
+// 判定仍由 src/engine/rules 里的确定性规则完成。这样做的原因：
+// 隐患判定要可复现、可审计；若交给模型，同一工程两次运行结论可能不同，
+// "召回率"这个验收指标就失去意义。
+//
+// 【五道机器校验】任何一道不过，该参数即被拒绝并记入 rejected，不进知识库。
+//   1. 词表校验   —— 参数名必须在受控词表内（模型不得自创）
+//   2. 类别校验   —— parameterClass 由词表决定，模型无权指定
+//   3. 出处自洽   —— 模型声称的章节名必须与词表声明的语义类别相符
+//   4. 页内类别   —— 该页正文必须真的含有对应类别的章节关键词
+//   5. 原文回查   —— 模型引用的 verbatim 必须真的出现在该页正文里（防幻觉）
+//   另加：数值解析 —— 由 parseRange 完成，解析不出即拒绝（模型不做换算）
+//
+// 第 5 条是防幻觉的核心：模型若编造一个数值，它引用的原文必然不存在于手册中。
+// 第 4 条防的是"张冠李戴"：把 Electrical Characteristics 里的值当成绝对最大额定值。
+
+const vocab = require('./vocabulary');
+const { parseRange } = require('../engine/knowledge');
+
+// ---------- 文本归一化 ----------
+// 手册抽取出的文本间距不可靠（"m A"、"Sy mbol"、换行、竖线），
+// 因此回查时把两侧都压成"无空白 + 小写"再比对。
+function normalize(s) {
+  return String(s == null ? '' : s)
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[|｜]/g, '');
+}
+
+// ---------- 提示词 ----------
+function buildSystemPrompt() {
+  return [
+    '你是电子器件手册参数抽取器。你的唯一任务是：从给定的手册文本中，',
+    '找出下方词表里列出的参数值，并报告其出处。',
+    '',
+    '【硬性规则】',
+    '1. 只能输出词表中的参数名。词表之外的参数一律不要输出。',
+    '2. parameterClass 由词表决定，你不要自己判断，也不要在输出里填写。',
+    '3. 数值必须是手册里的原始写法，不要换算、不要补单位、不要取整。',
+    '   例：手册写 "300 mA"，你就输出 value="300"、unit="mA"，不要写成 0.3。',
+    '4. verbatim 必须是手册原文的逐字片段（至少 12 个字符），用于机器回查。',
+    '   推荐直接引用表格里那一行，例如 "VRRM | Maximum Repetitive Reverse Voltage | 100 | V"。',
+    '5. page 必须是 [[PAGE n]] 标记里的 n。',
+    '6. section 填该数值所在章节的标题原文，例如 "Absolute Maximum Ratings"。',
+    '7. 找不到就输出空数组。绝对不要根据器件型号或常识猜测数值 ——',
+    '   猜出来的数值会污染下游的安全判定，比不输出危害大得多。',
+    '8. 若同一参数在手册里有多个值（不同测试条件），只输出条件最宽松的那一条，',
+    '   并在 conditions 里写明测试条件。',
+    '',
+    '【受控词表】',
+    vocab.renderForPrompt(),
+    '',
+    '【输出格式】严格 JSON，不要任何解释文字、不要 Markdown 代码块：',
+    '{',
+    '  "parameters": [',
+    '    {',
+    '      "param": "词表中的参数名",',
+    '      "pin": "引脚号（仅 scope=pin 且确实针对某个引脚时填，否则省略）",',
+    '      "value": "手册原始数值字符串",',
+    '      "unit": "手册原始单位",',
+    '      "page": 2,',
+    '      "section": "章节标题原文",',
+    '      "verbatim": "手册原文逐字片段",',
+    '      "conditions": "测试条件（没有就省略）"',
+    '    }',
+    '  ]',
+    '}',
+  ].join('\n');
+}
+
+function buildUserPrompt(ctx) {
+  return [
+    `器件位号：${ctx.designator}`,
+    `器件型号：${ctx.deviceName || '(未知)'}`,
+    `厂商：${ctx.manufacturer || '(未知)'}`,
+    `厂商料号：${ctx.manufacturerPart || '(未知)'}`,
+    '',
+    '以下是手册全文，页码以 [[PAGE n]] 标记：',
+    '',
+    ctx.text,
+  ].join('\n');
+}
+
+// ---------- 解析模型输出 ----------
+function parseModelJson(text) {
+  let s = String(text || '').trim();
+  // 容忍模型把 JSON 包在代码块里
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  // 容忍前后有说明文字：截取第一个 { 到最后一个 }
+  const first = s.indexOf('{');
+  const last = s.lastIndexOf('}');
+  if (first > 0 || (last >= 0 && last < s.length - 1)) {
+    if (first >= 0 && last > first) s = s.slice(first, last + 1);
+  }
+  try {
+    return JSON.parse(s);
+  } catch (e) {
+    throw new Error(`模型输出不是合法 JSON：${s.slice(0, 300)}`);
+  }
+}
+
+// ---------- 校验 ----------
+// 单条校验：返回 { ok:true, value } 或 { ok:false, reason }。
+// 刻意做成"纯函数 + 循环"，不用 early-return ——
+// 初版在循环里 `return reject(...)`，结果直接返回了整个函数，
+// 导致第一条被拒后剩余参数全部不再校验，且返回 undefined。
+function checkOne(raw, pageText, pageNorm, pageCount) {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: '不是对象' };
+  const param = String(raw.param || '').trim();
+
+  // 校验 1：词表 —— 模型不得自创参数名
+  const entry = vocab.getEntry(param);
+  if (!entry) {
+    return { ok: false, reason: `参数名 "${param}" 不在受控词表中（模型不得自创参数）` };
+  }
+
+  // 校验 2：类别由词表决定 —— 模型若给了 parameterClass 且与词表冲突，拒绝
+  if (raw.parameterClass && raw.parameterClass !== entry.cls) {
+    return {
+      ok: false,
+      reason: `模型声称 parameterClass=${raw.parameterClass}，与词表规定的 ${entry.cls} 冲突`,
+    };
+  }
+
+  // 页码
+  const page = Number(raw.page);
+  if (!Number.isInteger(page) || page < 1) {
+    return { ok: false, reason: `page 非法：${JSON.stringify(raw.page)}` };
+  }
+  if (!pageText.has(page)) {
+    return { ok: false, reason: `第 ${page} 页不存在（共 ${pageCount} 页）` };
+  }
+
+  // 校验 3a：出处自洽 —— 模型声称的章节必须与词表类别相符
+  const section = String(raw.section || '').trim();
+  if (!section) return { ok: false, reason: '缺少 section（无法确认数值出自哪个章节）' };
+  if (!vocab.sectionMatchesClass(section, entry.cls)) {
+    return {
+      ok: false,
+      reason:
+        `章节 "${section}" 与词表规定的语义类别 ${entry.cls} 不符` +
+        `（${entry.cls} 章节应含关键词：${vocab.SECTION_KEYWORDS[entry.cls].slice(0, 3).join(' / ')}）`,
+    };
+  }
+
+  // 校验 3b：类别不得歧义 —— 声称的章节若同时命中多个语义类别，
+  // 说明模型把两类章节混在一起报，无法确定该值属于哪一类。
+  // 这正是"把推荐工作条件当绝对最大额定值"的前兆。
+  const hitClasses = Object.keys(vocab.SECTION_KEYWORDS).filter((c) =>
+    vocab.sectionMatchesClass(section, c)
+  );
+  if (hitClasses.length > 1) {
+    return {
+      ok: false,
+      reason: `章节 "${section}" 同时命中多个语义类别（${hitClasses.join(' / ')}），无法确定该值属于哪一类`,
+    };
+  }
+
+  // 校验 4a：章节须真实存在 —— 声称的章节名必须能在该页正文里找到
+  const pageTextStr = pageText.get(page);
+  if (!vocab.containsKeyword(pageTextStr, section)) {
+    return { ok: false, reason: `模型声称的章节 "${section}" 在第 ${page} 页正文中不存在，判定为编造` };
+  }
+
+  // 校验 4b：页内类别 —— 该页正文必须真的含有对应类别的章节关键词。
+  // 拦截"从 Electrical Characteristics 里取了个值，却按绝对最大额定值使用"。
+  if (!vocab.containsClassKeyword(pageTextStr, entry.cls)) {
+    return {
+      ok: false,
+      reason: `第 ${page} 页正文中找不到 ${entry.cls} 类章节关键词，无法确认该页确为该类参数的出处`,
+    };
+  }
+
+  // 校验 5：原文回查 —— 防幻觉的核心
+  const verbatim = String(raw.verbatim || '').trim();
+  if (verbatim.length < 12) {
+    return { ok: false, reason: `verbatim 过短（${verbatim.length} 字符），不足以作为可核验依据` };
+  }
+  if (!pageNorm.get(page).includes(normalize(verbatim))) {
+    return {
+      ok: false,
+      reason: `verbatim 在第 ${page} 页正文中不存在，判定为编造：${verbatim.slice(0, 80)}`,
+    };
+  }
+
+  // 数值与类型
+  let parsed = null;
+  if (entry.valueType === 'enum') {
+    const v = String(raw.value || '').trim().toLowerCase();
+    if (!entry.enum.includes(v)) {
+      return { ok: false, reason: `枚举值 "${raw.value}" 不在允许集合 {${entry.enum.join('|')}} 内` };
+    }
+  } else {
+    if (raw.value === undefined || raw.value === null || String(raw.value).trim() === '') {
+      return { ok: false, reason: '缺少 value' };
+    }
+    // 单位由模型给出，但量级换算由 parseRange 做 —— 模型不参与计算
+    const token = `${String(raw.value).trim()}${String(raw.unit || '').trim()}`;
+    parsed = parseRange(token);
+    if (!parsed) {
+      return {
+        ok: false,
+        reason: `数值无法解析：${JSON.stringify(raw.value)} + ${JSON.stringify(raw.unit)}`,
+      };
+    }
+  }
+
+  // scope=pin 的参数必须给出引脚号
+  const pin = raw.pin === undefined || raw.pin === null || raw.pin === '' ? null : String(raw.pin);
+  if (entry.scope === 'pin' && param !== 'pin_function' && !pin) {
+    return { ok: false, reason: `参数 ${param} 是引脚级（scope=pin），但未给出 pin` };
+  }
+
+  return {
+    ok: true,
+    value: {
+      param,
+      parameterClass: entry.cls, // 来自词表，不是模型
+      pin,
+      value: String(raw.value).trim(),
+      unit: entry.unit || (raw.unit ? String(raw.unit).trim() : null),
+      rawUnit: raw.unit ? String(raw.unit).trim() : null,
+      min: parsed ? parsed.min : null,
+      max: parsed ? parsed.max : null,
+      page,
+      section,
+      verbatim,
+      conditions: raw.conditions ? String(raw.conditions).trim() : null,
+    },
+  };
+}
+
+// 返回 { accepted: [...], rejected: [{ raw, reason }] }
+function validateParameters(rawParams, pages) {
+  const pageText = new Map(pages.map((p) => [p.page, p.text]));
+  const pageNorm = new Map(pages.map((p) => [p.page, normalize(p.text)]));
+  const accepted = [];
+  const rejected = [];
+
+  for (const raw of rawParams || []) {
+    const r = checkOne(raw, pageText, pageNorm, pages.length);
+    if (r.ok) accepted.push(r.value);
+    else rejected.push({ raw, reason: r.reason });
+  }
+
+  return { accepted, rejected };
+}
+
+// ---------- 主流程 ----------
+// ctx: { designator, deviceName, manufacturer, manufacturerPart, pages }
+// opts: { provider, model, temperature, maxChars, onRaw }
+async function extractFromPages(ctx, opts) {
+  const o = opts || {};
+  const { chat } = require('../llm/provider');
+  const { renderForPrompt } = require('./totext');
+
+  const text = renderForPrompt(ctx.pages, { maxChars: o.maxChars || 120000 });
+  const messages = [
+    { role: 'system', content: buildSystemPrompt() },
+    { role: 'user', content: buildUserPrompt({ ...ctx, text }) },
+  ];
+
+  const resp = await chat(o.provider || 'mock', messages, {
+    model: o.model,
+    temperature: o.temperature === undefined ? 0 : o.temperature,
+    jsonMode: true,
+    maxTokens: o.maxTokens || 4096,
+    timeoutMs: o.timeoutMs,
+    retries: o.retries,
+  });
+
+  let parsedJson;
+  try {
+    parsedJson = parseModelJson(resp.text);
+  } catch (e) {
+    return {
+      accepted: [],
+      rejected: [{ raw: null, reason: e.message }],
+      raw: resp.text,
+      meta: { provider: resp.provider, vendor: resp.vendor, model: resp.model, attempts: resp.attempts },
+    };
+  }
+
+  const { accepted, rejected } = validateParameters(parsedJson.parameters, ctx.pages);
+
+  return {
+    accepted,
+    rejected,
+    raw: resp.text,
+    meta: {
+      provider: resp.provider,
+      vendor: resp.vendor,
+      model: resp.model,
+      attempts: resp.attempts,
+      usage: resp.usage,
+      rawParamCount: (parsedJson.parameters || []).length,
+    },
+  };
+}
+
+// ---------- 输出为知识库格式 ----------
+// knowledge.js 读取的格式见 datasheets/README.md。
+// source 里同时写入页码、章节与 verbatim，评审据此可直接翻手册核验。
+function toDatasheetEntry(params, meta) {
+  const parameters = {};
+  for (const p of params) {
+    const key = p.param === 'pin_function' && p.pin ? `pin_function_${p.pin}` : p.param;
+    const e = {
+      parameterClass: p.parameterClass,
+      value: p.value,
+      unit: p.unit,
+      source: `${meta.deviceName || meta.designator} 手册，第 ${p.page} 页，${p.section}`,
+      page: p.page,
+      table: p.section,
+      verbatim: p.verbatim,
+    };
+    if (p.min !== null && p.min !== undefined) e.min = p.min;
+    if (p.max !== null && p.max !== undefined) e.max = p.max;
+    if (p.pin) e.pin = p.pin;
+    if (p.conditions) e.conditions = p.conditions;
+    if (p.rawUnit && p.rawUnit !== p.unit) e.rawUnit = p.rawUnit;
+    parameters[key] = e;
+  }
+  return parameters;
+}
+
+module.exports = {
+  buildSystemPrompt,
+  buildUserPrompt,
+  parseModelJson,
+  validateParameters,
+  extractFromPages,
+  toDatasheetEntry,
+  normalize,
+};
