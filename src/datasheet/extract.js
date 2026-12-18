@@ -254,54 +254,133 @@ function validateParameters(rawParams, pages) {
   return { accepted, rejected };
 }
 
+// ---------- 分块 ----------
+// 手册超过单次输入上限时必须分块，不能截断。
+//
+// 【为什么截断是错的】
+// 截断会静默丢掉后半本手册里的参数，而丢掉的参数在下游表现为"依据不足" ——
+// 评审看到的是"引擎诚实地说不知道"，实际是"引擎根本没看到那一页"。
+// 这比报错更糟：它把一个实现缺陷伪装成了设计上的诚实。
+//
+// 分块后每块各自带 [[PAGE n]] 标记，校验器仍按页回查，出处不受影响。
+function chunkPages(pages, maxChars) {
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+
+  for (const p of pages) {
+    const piece = `[[PAGE ${p.page}]]\n${p.text}`;
+    // 单页就超限时单独成块，让它走一次调用（宁可超限报错，也不静默丢页）
+    if (piece.length > maxChars) {
+      if (cur.length) {
+        chunks.push(cur);
+        cur = [];
+        curLen = 0;
+      }
+      chunks.push([p]);
+      continue;
+    }
+    if (curLen + piece.length > maxChars && cur.length) {
+      chunks.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(p);
+    curLen += piece.length;
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
 // ---------- 主流程 ----------
 // ctx: { designator, deviceName, manufacturer, manufacturerPart, pages }
-// opts: { provider, model, temperature, maxChars, onRaw }
+// opts: { provider, model, temperature, maxChars, maxTokens, timeoutMs, retries }
 async function extractFromPages(ctx, opts) {
   const o = opts || {};
   const { chat } = require('../llm/provider');
   const { renderForPrompt } = require('./totext');
 
-  const text = renderForPrompt(ctx.pages, { maxChars: o.maxChars || 120000 });
-  const messages = [
-    { role: 'system', content: buildSystemPrompt() },
-    { role: 'user', content: buildUserPrompt({ ...ctx, text }) },
-  ];
+  const maxChars = o.maxChars || 120000;
+  const chunks = chunkPages(ctx.pages, maxChars);
 
-  const resp = await chat(o.provider || 'mock', messages, {
-    model: o.model,
-    temperature: o.temperature === undefined ? 0 : o.temperature,
-    jsonMode: true,
-    maxTokens: o.maxTokens || 4096,
-    timeoutMs: o.timeoutMs,
-    retries: o.retries,
-  });
+  const allAccepted = [];
+  const allRejected = [];
+  const rawTexts = [];
+  const seen = new Map(); // param+pin -> 已接受，用于跨块去重
+  let lastMeta = null;
+  let rawParamCount = 0;
 
-  let parsedJson;
-  try {
-    parsedJson = parseModelJson(resp.text);
-  } catch (e) {
-    return {
-      accepted: [],
-      rejected: [{ raw: null, reason: e.message }],
-      raw: resp.text,
-      meta: { provider: resp.provider, vendor: resp.vendor, model: resp.model, attempts: resp.attempts },
-    };
-  }
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkPages_ = chunks[i];
+    const text = renderForPrompt(chunkPages_, { maxChars: maxChars + 2000 });
+    const messages = [
+      { role: 'system', content: buildSystemPrompt() },
+      { role: 'user', content: buildUserPrompt({ ...ctx, text }) },
+    ];
 
-  const { accepted, rejected } = validateParameters(parsedJson.parameters, ctx.pages);
+    let resp;
+    try {
+      resp = await chat(o.provider || 'mock', messages, {
+        model: o.model,
+        temperature: o.temperature === undefined ? 0 : o.temperature,
+        jsonMode: true,
+        maxTokens: o.maxTokens || 4096,
+        timeoutMs: o.timeoutMs,
+        retries: o.retries,
+      });
+    } catch (e) {
+      allRejected.push({ raw: null, reason: `第 ${i + 1}/${chunks.length} 块模型调用失败：${e.message}` });
+      continue;
+    }
 
-  return {
-    accepted,
-    rejected,
-    raw: resp.text,
-    meta: {
+    lastMeta = {
       provider: resp.provider,
       vendor: resp.vendor,
       model: resp.model,
       attempts: resp.attempts,
       usage: resp.usage,
-      rawParamCount: (parsedJson.parameters || []).length,
+    };
+    rawTexts.push(resp.text);
+
+    let parsedJson;
+    try {
+      parsedJson = parseModelJson(resp.text);
+    } catch (e) {
+      allRejected.push({ raw: null, reason: `第 ${i + 1}/${chunks.length} 块：${e.message}` });
+      continue;
+    }
+
+    rawParamCount += (parsedJson.parameters || []).length;
+
+    // 校验时传入全量 pages —— 模型可能引用本块之外的页码，
+    // 那样会被"页码不存在"或"原文回查失败"拦下，不会误采信。
+    const { accepted, rejected } = validateParameters(parsedJson.parameters, ctx.pages);
+    for (const r of rejected) allRejected.push(r);
+
+    for (const a of accepted) {
+      const key = `${a.param}|${a.pin || ''}`;
+      if (seen.has(key)) {
+        // 同一参数在多块出现：保留先到的，后到的记为重复而非重复接受
+        allRejected.push({
+          raw: { param: a.param, pin: a.pin, page: a.page },
+          reason: `参数 ${a.param}${a.pin ? `（引脚 ${a.pin}）` : ''} 在第 ${a.page} 页重复出现，已保留第 ${seen.get(key)} 页的结果`,
+        });
+        continue;
+      }
+      seen.set(key, a.page);
+      allAccepted.push(a);
+    }
+  }
+
+  return {
+    accepted: allAccepted,
+    rejected: allRejected,
+    raw: rawTexts.join('\n---\n'),
+    meta: {
+      ...(lastMeta || { provider: o.provider || 'mock', model: null }),
+      chunks: chunks.length,
+      pageCount: ctx.pages.length,
+      rawParamCount,
     },
   };
 }
@@ -338,6 +417,7 @@ module.exports = {
   parseModelJson,
   validateParameters,
   extractFromPages,
+  chunkPages,
   toDatasheetEntry,
   normalize,
 };
