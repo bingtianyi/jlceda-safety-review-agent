@@ -43,3 +43,6 @@ Thumbs.db
 
 # 引擎生成的 findings（可由 run_eval.js 重新生成）
 /cases/*/findings.json
+
+# 手册 PDF 缓存（版权内容，不提交）
+/.cache/
