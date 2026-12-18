@@ -116,8 +116,16 @@ function parseRange(raw) {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return null;
 
+  // 去掉尾部的测试条件标注。嘉立创器件库常写成 "-55~+175@(Tj)"、"1V@10mA"，
+  // 括号与 @ 之后是测试条件而非数值，混在一起会让整段解析失败。
+  // 实测：不去掉的话 operating_temperature 会静默变成 min=null/max=null ——
+  // 值明明在，却用不上，比解析失败更隐蔽。
+  // 条件本身仍保留在 raw 里，报告可显示。
+  const cleaned = s.replace(/@.*$/, '').trim();
+  if (!cleaned) return null;
+
   // 复合值：取第一段（单电源部分），其余保留在 raw 里供人工核对
-  const first = s.split(/[,;]/)[0].trim();
+  const first = cleaned.split(/[,;]/)[0].trim();
 
   // 形如 4.5V~16V / -30~+120 / 7~36 / 10nF~1uF / -55 to +175°C
   const m = first.match(new RegExp(`^(\\S+?)\\s*${RANGE_SEP}\\s*(\\S+)$`));
