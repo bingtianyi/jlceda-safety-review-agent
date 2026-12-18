@@ -58,7 +58,8 @@ cd jlceda-safety-review-agent
 # 无需 npm install —— 引擎与评测器只用 Node 内置模块
 ```
 
-只有**重新导出拓扑**时才需要嘉立创EDA 专业版（见下文「从 EDA 导出拓扑」）。
+只有**重新导出拓扑**时才需要嘉立创EDA 专业版（见下文「从 EDA 导出拓扑」）；
+只有**重新抽取手册参数**时才需要模型密钥与 PDF 文本工具（见下文「抽取手册参数」）。
 
 ## 运行命令
 
@@ -69,14 +70,47 @@ node eval/selftest.js
 # 2. 引擎负向测试（15 条断言，验证分数会随规则破坏而下降）
 node eval/negtest.js
 
-# 3. 审查一个案例
+# 3. 抽取校验器自检（27 条断言，覆盖放行与各类拦截）
+node test/datasheet_extract.test.js
+
+# 4. 审查一个案例
 node src/engine/review.js cases/case2-synthetic-cross-domain --out tmp/findings.json
 
-# 4. 评测（findings + ground truth → 召回率/误报报告）
+# 5. 评测（findings + ground truth → 召回率/误报报告）
 node eval/report.js cases/case2-synthetic-cross-domain --findings tmp/findings.json --out tmp/report
 
-# 5. 一键跑全部案例
+# 6. 一键跑全部案例
 node eval/run_eval.js
+```
+
+### 抽取手册参数
+
+模型在本项目中**只负责从手册里抽取参数值，不负责判断隐患** —— 判定由确定性规则完成。
+因此换厂商只影响抽取覆盖率，不影响判定逻辑的可复现性。
+
+```bash
+# 查看可用厂商与密钥配置状态
+node scripts/extract_datasheets.js --list-providers
+
+# 设置密钥（只从环境变量读，仓库里不出现任何密钥）
+export DEEPSEEK_API_KEY="你的密钥"
+
+# 抽取（结果写入 <case-dir>/datasheets.json，review.js 会自动读取）
+node scripts/extract_datasheets.js cases/case1-quickstart-baseline \
+  --provider deepseek --klass ic,diode,transistor
+```
+
+产物 `datasheets.json` 记录 `generatedBy`（厂商 / 模型 / 时间）。
+用 `--provider mock` 跑的是离线桩，**只验证管道、不产生真实参数，不得当作实测数据**。
+
+抽取器对模型输出做六道机器校验，任何一道不过即拒绝该参数并记入 `rejected`：
+参数名须在受控词表内、`parameterClass` 由词表决定、声称章节须与类别相符、
+章节不得类别歧义、章节须真实存在于该页、**引用的原文必须真的出现在该页**（防幻觉）。
+
+抽取与校验本身不依赖模型密钥，可离线验证：
+
+```bash
+node test/datasheet_extract.test.js
 ```
 
 ### 从 EDA 导出拓扑
@@ -125,15 +159,22 @@ case2 的 ground truth 与引擎规则由同一人构造，100% 召回存在「�
 ```
 src/engine/   审查引擎
   evidence.js         证据等级模型
+  classify.js         器件分类（单一事实来源）
   rails.js            电源轨与电压域推断
   knowledge.js        器件知识库（区分 abs_max / recommended）
   rules/              隐患规则（当前 1 类）
   review.js           主流程与 CLI
+src/datasheet/ 手册参数抽取
+  vocabulary.js       受控参数词表（parameterClass 由词表固定）
+  totext.js           PDF → 分页文本（保留页码供溯源）
+  extract.js          模型抽取 + 六道机器校验 + 分块
+src/llm/      厂商无关的模型调用层（零依赖，密钥只从环境变量读）
 src/topology/ 离线拓扑分析
 eval/         评测器：匹配器 / 报告 / 自检 / 负向测试
+test/         抽取校验器自检与手册分页 fixture
 cases/        测试案例（topology.json + ground_truth.json + datasheets.json）
 datasheets/   手册参数格式说明
-scripts/      EDA 交互脚本（探测 / 导出 / 拓扑提取 / 合成案例生成）
+scripts/      EDA 交互脚本 + 手册抽取 CLI + 合成案例生成
 docs/         API 地图、目标验收表、开发记录
 ```
 
@@ -143,12 +184,17 @@ docs/         API 地图、目标验收表、开发记录
 
 - **只实现了 1 类隐患**（跨电压域直连）。taxonomy 里其余 7 类（超绝对最大额定值、电源时序冲突、
   电容 DC-Bias、SOA、热降额、缺端接、去耦不足）尚未实现。
-- **手册参数自动抽取未实现。** 当前 `datasheets.json` 需人工填写；case2 的手册参数是构造值。
-  从 `atta.szlcsc.com` 的 PDF 自动抽取是「跨手册」能力的关键缺口。
-- **未接入大模型。** 当前引擎是确定性规则，尚未做多厂商横向评测。
+- **手册抽取链路已打通，但真实模型效果尚未实测。** 手册下载、分页文本、六道校验、
+  产物入库均已验证（27 条断言 + 端到端管道）；但**提示词是否有效、模型是否按 schema 返回、
+  抽取覆盖率与准确率是多少，目前都是未知数** —— 缺模型密钥，无法在本机完成。
+  case2 的手册参数仍是构造值。
+- **多厂商横向评测未做**，需要至少 2–3 家密钥才能产出对比表。
 - **case2 是合成拓扑**，真实隐患板需自行绘制（不使用任何非公开资料）。
 - **修复补丁与 Dry-Run 写回未实现**，当前引擎只读、不写回工程。
 - `ONLINE` 模式下工程不落盘为 `.eprj3`，测试工程以导出的 `topology.json` 形式入库。
+- 词表精度待改进：`forward_current_abs_max` 同时涵盖 `IF`（DC 正向电流）与 `IO`（平均整流电流），
+  实测 1N4148 两者分别是 300 mA 与 200 mA。当前靠 `verbatim` / `conditions` 字段可辨识，
+  严格说应拆为两个参数。
 
 ## 已知的环境坑（实测）
 
