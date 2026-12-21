@@ -367,3 +367,96 @@ CLI：`node scripts/extract_datasheets.js <case-dir> --provider <厂商>`。
 2. 用同一组手册横向跑多家，产出召回/误报对比表。
 3. 铺开其余隐患类别（超绝对最大额定值、电容 DC-Bias、SOA、热降额、缺端接、电源时序）。
 4. 自绘真实隐患板并人工确认 ground truth。
+
+## 2026-12-21（首次真实模型抽取）
+
+### 接入
+
+拿到百炼兼容端点密钥，模型 `deepseek-v4.1-flash-1017`。登记为 `bailian-deepseek` 厂商条目
+（`src/llm/provider.js`）。baseURL 与 `qwen` 完全相同，单独登记的原因：复用 `qwen` + `--model`
+覆盖会让产物 `generatedBy.vendor` 写成"通义千问"，多家横向实测的厂商记录就错了。
+
+密钥只从环境变量 `DASHSCOPE_API_KEY` 读，不进仓库、不进日志。
+
+### 真实模型一跑就暴露的四个缺陷
+
+此前 27 条断言全绿，但那些 fixture 是我照着 1N4148 手册手写的，只覆盖了"我以为会出的错"。
+真实模型跑 TI 手册，暴露了四个此前完全没考虑到的问题：
+
+**1. 推理模型把 token 预算吃光，表现为"输出不是 JSON"**
+
+`maxTokens=4096` 时正文返回空串、`finish_reason=length`，`reasoning_tokens=4096`、
+`text_tokens=0`。初版把它报成"模型输出不是合法 JSON" —— 方向完全指错：看起来像模型不听话，
+实际是预算不够，参数一个都没丢，只是没机会输出。
+
+对策：默认提到 16384（实测 U4 用掉 7100 推理 + 653 正文），并在调用后显式检查
+`finishReason === 'length'`，明确报"预算耗尽"而不是伪装成格式错。同时给 CLI 补了 `--max-tokens`。
+
+**2. 单位量纲从未被校验（最严重）**
+
+模型若把 VRRM（电压）报成 `unit="mA"`，`parseRange` 算出 0.1，词表再把输出单位强制写成 `V`
+—— 一个 100V 的额定值变成 0.1V，跨电压域规则直接漏报，且产物看起来完全合法。
+这类错误无法靠"原文回查"拦截：原文是真的，只是被配错了单位。
+
+对策：新增第六道校验 `vocab.unitCompatible`，剥离 SI 词头后基本单位必须与词表一致。
+
+**3. `value` 配 `unit` 错配，展示成 300A**
+
+产物里 `value=300` + `unit=A`（实际 300 mA），`max=0.3` 是对的，但评审照着 `value`+`unit`
+核验会得出相反结论。对"可核验"这个卖点是硬伤。
+
+对策：明确两套配对 —— `value`+`rawUnit`（手册原始写法，恒写出），
+`min/max`+`unit`（基本单位，规则比对用）。知识库证据层改用 `rawUnit` 展示。
+
+**4. 文本层把 MIN/MAX 两列合并，区间参数被系统性拒掉**
+
+TI 手册表头是 `MIN MAX`，PDF 结构化输出把两列并成一个单元格，值形如 `"4.5 16"`、`"–65 150"`。
+模型只能照抄，`parseRange` 不认无分隔符的两个数，于是所有区间型参数（工作电压、存储温度）
+被拒 —— 表现为"引擎诚实地说依据不足"，实际是文本层把可读的值弄丢了。
+
+对策：`totext.tableToLines` 识别 MIN/MAX 表头列并拆成两列。拆列后归一化回查仍成立
+（`normalize` 去掉空白与竖线，`"4.5 16"` 与 `"4.5 | 16"` 归一化后都是 `4.516`）。
+
+顺带修了排版负号：手册写 `–65`（en dash），`parseQuantity` 只认 ASCII `-`，
+会把存储温度下限解析成正数或直接失败 —— 前者更危险，报告里看不出异常。
+
+### 词表的三处修正（都是厂商惯例 vs 词表假设的冲突）
+
+| 参数 | 问题 | 修正 |
+| --- | --- | --- |
+| `pin_function` | 归 characteristic，要求章节含 "electrical characteristic"；但引脚功能写在引脚图里 | 新增 `ENTRY_SECTION_KEYWORDS` 专属章节，含 `APPLICATION INFORMATION` / `FUNCTIONAL BLOCK DIAGRAM` / `Terminal Out Drawings` |
+| `tstg_range` 等 | TI 把存储温度单列在 `6.2 Handling Ratings` | abs_max 章节关键词补 `handling rating` |
+| `input_voltage_abs_max` | 强制要求 pin，但 TI/ST 普遍给器件级 `VI \| ±15 \| V` | scope 改为 `pin_or_device`，省略 pin 即器件级 |
+
+第三条影响最直接：`cross_domain` 规则正是靠这个参数判定，若强制 pin，
+真实手册上几乎永远抽不到，规则会退化成"依据不足"。
+
+### 实测结果
+
+| 器件 | 手册 | 接受 | 拒绝 | 关键收获 |
+| --- | --- | --- | --- | --- |
+| D1 1N4148 | 7 页 | 10 | 0 | 全部通过六道校验 |
+| U4 NE555DR | 19 页 | 13 | 3 | 8 个引脚功能全部拿到；`tstg_range` `-65~150`、`supply_voltage_range` `4.5~16` 从被拒变正确 |
+| U3 TL072CP | 30 页 | 4 | 3 | **`input_voltage_abs_max = ±15V` 首次从真实手册抽到** |
+
+剩余拒绝逐条核实过，都合理：符号值 `VCC` 作数值（手册确实写符号）、
+模型把两行拼成一句"原文"（回查拦得对）、`r_theta_ja` 出自 abs_max 章节（词表归类冲突，未动）。
+
+### 一个必须如实记录的发现：抽取不幂等
+
+`temperature=0` 下同一份手册两次运行，`quiescent_current` 一次被接受、一次因 verbatim
+被拒。**抽取结果不保证可复现。** 这不影响"模型只抽取、不判定"的架构（判定仍确定性），
+但意味着 `datasheets.json` 一旦提交就是快照，重跑可能得到不同结果。
+横向评测时必须固定同一份产物再比引擎，不能每次重抽。
+
+### 状态变化
+
+- 此前"未验证"里的"真实模型抽取效果"已解除，但只覆盖一家厂商、三个器件。
+- 多厂商横向对比仍缺 2–3 家密钥。
+- 抽取校验断言从 27 条增至 48 条。
+
+### 下一步
+
+1. 用真实抽取产物跑一遍完整审查链路，看 `cross_domain` 在 case1 上是否改变结论。
+2. 补齐其余 IC 类器件抽取，评估覆盖率。
+3. 视情况拆分 `forward_current_abs_max`（IF 与 IO 是不同物理量，仍是待办）。

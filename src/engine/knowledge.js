@@ -81,14 +81,22 @@ const BASE_UNITS = /^(V|A|W|F|H|Ω|ohm|Hz|s|C|°C)$/i;
 //
 // 单位部分允许复合单位（如 °C/W、mΩ·m），因为热阻等参数必须带斜杠。
 // 但仍要求"数字 + 可识别单位"的结构，无法确定量级时返回 null —— 不猜。
+//
+// 【负号写法】手册排版用的是 en dash / em dash / 减号（– — −），不是 ASCII '-'。
+// 实测 TI NE555 手册写 "–65 150"、"–40 105"。只认 ASCII 减号会把 -65 解析成正 65
+// 或直接解析失败 —— 前者更危险：存储温度下限变成正数，报告里看不出异常。
+const MINUS = '[+\\-\\u2013\\u2014\\u2212]';
+
 function parseQuantity(token) {
   const s = String(token == null ? '' : token).trim();
   if (!s) return null;
 
-  const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*([pnuμmkKMG])?\s*([A-Za-zΩ°][A-Za-zΩ°/·]*)?$/);
+  const m = s.match(
+    new RegExp(`^(${MINUS}?\\d+(?:\\.\\d+)?)\\s*([pnuμmkKMG])?\\s*([A-Za-zΩ°][A-Za-zΩ°/·]*)?$`)
+  );
   if (!m) return null;
 
-  const num = parseFloat(m[1]);
+  const num = parseFloat(m[1].replace(/[\u2013\u2014\u2212]/g, '-'));
   if (!Number.isFinite(num)) return null;
 
   const prefix = m[2] || null;
@@ -235,15 +243,20 @@ class KnowledgeBase {
           raw: p.value === undefined ? null : String(p.value),
           min: p.min === undefined ? null : p.min,
           max: p.max === undefined ? null : p.max,
+          // 与 min/max 配对：基本单位，规则比对用
           unit: p.unit || null,
+          // 与 raw 配对：手册原始单位，报告展示用
+          rawUnit: p.rawUnit === undefined ? null : p.rawUnit,
           pin: p.pin || null,
           evidence: makeEvidence({
             level: 'extracted',
             kind: 'datasheet',
             source: p.source,
             parameter: p.parameter || pname,
+            // 证据展示的是"手册原文怎么写"，因此 value 必须配原始单位。
+            // 若配基本单位，300mA 会在报告里显示成 "300 A" —— 数值没错，结论反了。
             value: p.value === undefined ? null : p.value,
-            unit: p.unit || null,
+            unit: p.rawUnit === undefined || p.rawUnit === null ? p.unit || null : p.rawUnit,
             note: `${PARAM_CLASS[p.parameterClass]}${p.table ? `，出自 ${p.table}` : ''}${
               p.page ? ` 第 ${p.page} 页` : ''
             }`,

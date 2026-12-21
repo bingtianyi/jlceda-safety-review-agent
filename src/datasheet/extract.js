@@ -10,16 +10,20 @@
 // 隐患判定要可复现、可审计；若交给模型，同一工程两次运行结论可能不同，
 // "召回率"这个验收指标就失去意义。
 //
-// 【五道机器校验】任何一道不过，该参数即被拒绝并记入 rejected，不进知识库。
+// 【六道机器校验】任何一道不过，该参数即被拒绝并记入 rejected，不进知识库。
 //   1. 词表校验   —— 参数名必须在受控词表内（模型不得自创）
 //   2. 类别校验   —— parameterClass 由词表决定，模型无权指定
-//   3. 出处自洽   —— 模型声称的章节名必须与词表声明的语义类别相符
+//   3. 出处自洽   —— 模型声称的章节名必须与词表声明的出处要求相符
 //   4. 页内类别   —— 该页正文必须真的含有对应类别的章节关键词
 //   5. 原文回查   —— 模型引用的 verbatim 必须真的出现在该页正文里（防幻觉）
+//   6. 单位量纲   —— 模型给的单位必须与词表声明的量纲一致（剥离 SI 词头后比对）
 //   另加：数值解析 —— 由 parseRange 完成，解析不出即拒绝（模型不做换算）
 //
 // 第 5 条是防幻觉的核心：模型若编造一个数值，它引用的原文必然不存在于手册中。
 // 第 4 条防的是"张冠李戴"：把 Electrical Characteristics 里的值当成绝对最大额定值。
+// 第 6 条是实测后补的：模型若把电压参数报成 mA，数值会被解析成 0.1，
+//   而词表又把输出单位强制写成 V —— 100V 的额定值变成 0.1V，规则直接漏报。
+//   这类错误第 5 条拦不住：原文是真的，只是被配错了单位。
 
 const vocab = require('./vocabulary');
 const { parseRange } = require('../engine/knowledge');
@@ -139,24 +143,28 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
     return { ok: false, reason: `第 ${page} 页不存在（共 ${pageCount} 页）` };
   }
 
-  // 校验 3a：出处自洽 —— 模型声称的章节必须与词表类别相符
+  // 校验 3a：出处自洽 —— 模型声称的章节必须与该参数声明的出处要求相符。
+  // 多数参数按语义类别取关键词；pin_function 这类参数有专属章节（引脚图等），
+  // 不能套用 characteristic 的关键词 —— 见 vocabulary.ENTRY_SECTION_KEYWORDS。
   const section = String(raw.section || '').trim();
   if (!section) return { ok: false, reason: '缺少 section（无法确认数值出自哪个章节）' };
-  if (!vocab.sectionMatchesClass(section, entry.cls)) {
+  if (!vocab.sectionMatchesEntry(section, entry)) {
     return {
       ok: false,
       reason:
         `章节 "${section}" 与词表规定的语义类别 ${entry.cls} 不符` +
-        `（${entry.cls} 章节应含关键词：${vocab.SECTION_KEYWORDS[entry.cls].slice(0, 3).join(' / ')}）`,
+        `（${entry.cls} 章节应含关键词：${vocab.keywordsFor(entry).slice(0, 3).join(' / ')}）`,
     };
   }
 
   // 校验 3b：类别不得歧义 —— 声称的章节若同时命中多个语义类别，
   // 说明模型把两类章节混在一起报，无法确定该值属于哪一类。
   // 这正是"把推荐工作条件当绝对最大额定值"的前兆。
-  const hitClasses = Object.keys(vocab.SECTION_KEYWORDS).filter((c) =>
-    vocab.sectionMatchesClass(section, c)
-  );
+  // 只对按语义类别取词的参数生效：有专属章节的参数（如 pin_function）
+  // 不参与额定值判定，不存在"张冠李戴成 abs_max"的风险。
+  const hitClasses = vocab.ENTRY_SECTION_KEYWORDS[entry.param]
+    ? []
+    : Object.keys(vocab.SECTION_KEYWORDS).filter((c) => vocab.sectionMatchesClass(section, c));
   if (hitClasses.length > 1) {
     return {
       ok: false,
@@ -172,7 +180,7 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
 
   // 校验 4b：页内类别 —— 该页正文必须真的含有对应类别的章节关键词。
   // 拦截"从 Electrical Characteristics 里取了个值，却按绝对最大额定值使用"。
-  if (!vocab.containsClassKeyword(pageTextStr, entry.cls)) {
+  if (!vocab.containsEntryKeyword(pageTextStr, entry)) {
     return {
       ok: false,
       reason: `第 ${page} 页正文中找不到 ${entry.cls} 类章节关键词，无法确认该页确为该类参数的出处`,
@@ -202,8 +210,22 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
     if (raw.value === undefined || raw.value === null || String(raw.value).trim() === '') {
       return { ok: false, reason: '缺少 value' };
     }
+    const rawUnit = raw.unit ? String(raw.unit).trim() : '';
+
+    // 校验 6：单位量纲 —— 模型给的单位必须与词表声明的量纲一致（允许 SI 词头）。
+    // 不校验的后果：VRRM 报成 "mA" → 解析出 0.1 → 输出单位被词表强制成 "V"，
+    // 一个 100V 的额定值变成 0.1V，跨电压域规则直接漏报，且产物看起来完全合法。
+    if (!vocab.unitCompatible(rawUnit, entry.unit)) {
+      return {
+        ok: false,
+        reason:
+          `单位 "${rawUnit}" 与词表规定的量纲 ${entry.unit} 不符` +
+          `（参数 ${param} 是 ${entry.unit} 量纲的量，模型不得改成别的量纲）`,
+      };
+    }
+
     // 单位由模型给出，但量级换算由 parseRange 做 —— 模型不参与计算
-    const token = `${String(raw.value).trim()}${String(raw.unit || '').trim()}`;
+    const token = `${String(raw.value).trim()}${rawUnit}`;
     parsed = parseRange(token);
     if (!parsed) {
       return {
@@ -295,6 +317,16 @@ function chunkPages(pages, maxChars) {
 // ---------- 主流程 ----------
 // ctx: { designator, deviceName, manufacturer, manufacturerPart, pages }
 // opts: { provider, model, temperature, maxChars, maxTokens, timeoutMs, retries }
+//
+// 【为什么 maxTokens 默认给到 16384】
+// 实测 deepseek-v4.1-flash 是推理模型：它先在 reasoning_content 里思考，再输出正文。
+// 4096 的预算会被推理阶段吃光，正文返回空串、finish_reason=length。
+// 初版把这个失败报成"模型输出不是合法 JSON"，方向完全指错 ——
+// 看起来像模型不听话，实际是预算不够，参数一个都没丢，只是没机会输出。
+// 推理 token 数随手册复杂度变化，无法预先精确估算，因此默认给足，
+// 并在调用后显式检查 finishReason，避免再次出现静默降级。
+const DEFAULT_MAX_TOKENS = 16384;
+
 async function extractFromPages(ctx, opts) {
   const o = opts || {};
   const { chat } = require('../llm/provider');
@@ -324,7 +356,7 @@ async function extractFromPages(ctx, opts) {
         model: o.model,
         temperature: o.temperature === undefined ? 0 : o.temperature,
         jsonMode: true,
-        maxTokens: o.maxTokens || 4096,
+        maxTokens: o.maxTokens || DEFAULT_MAX_TOKENS,
         timeoutMs: o.timeoutMs,
         retries: o.retries,
       });
@@ -339,8 +371,22 @@ async function extractFromPages(ctx, opts) {
       model: resp.model,
       attempts: resp.attempts,
       usage: resp.usage,
+      finishReason: resp.finishReason,
     };
     rawTexts.push(resp.text);
+
+    // 预算耗尽必须明说，不许伪装成"输出不是 JSON"。
+    // 被截断的 JSON 解析失败后只会报一句笼统的格式错，评审无从判断是真截断还是模型乱答。
+    if (resp.finishReason === 'length') {
+      const used = resp.usage && resp.usage.completion_tokens ? resp.usage.completion_tokens : '?';
+      allRejected.push({
+        raw: null,
+        reason:
+          `第 ${i + 1}/${chunks.length} 块：输出 token 预算耗尽（finish_reason=length，已用 ${used}）` +
+          `，正文${resp.text ? '被截断' : '为空'}。请调大 --max-tokens 或减小 --max-chars。`,
+      });
+      continue;
+    }
 
     let parsedJson;
     try {
@@ -388,13 +434,27 @@ async function extractFromPages(ctx, opts) {
 // ---------- 输出为知识库格式 ----------
 // knowledge.js 读取的格式见 datasheets/README.md。
 // source 里同时写入页码、章节与 verbatim，评审据此可直接翻手册核验。
+//
+// 【单位的两套配对，必须分清】
+//   value  + rawUnit  —— 手册原始写法，评审翻手册逐字核验用这一对。
+//                         例：value="300"、rawUnit="mA"
+//   min/max + unit    —— 换算到基本单位后的数值，规则比对用这一对。
+//                         例：max=0.3、unit="A"
+//
+// 初版只在 rawUnit 与 unit 不同时才写 rawUnit，且证据层拿 value 配 unit 拼字符串，
+// 于是产物里出现 value=300 unit=A 这种"300A"的错配 —— 数值本身是对的，
+// 但评审照着它核验会得出相反结论。对"可核验"这个卖点是硬伤。
 function toDatasheetEntry(params, meta) {
   const parameters = {};
   for (const p of params) {
     const key = p.param === 'pin_function' && p.pin ? `pin_function_${p.pin}` : p.param;
     const e = {
       parameterClass: p.parameterClass,
+      parameter: p.param,
       value: p.value,
+      // 与 value 配对的原始单位，恒写出来（即使与 unit 相同），避免歧义
+      rawUnit: p.rawUnit === undefined || p.rawUnit === null ? null : p.rawUnit,
+      // 与 min/max 配对的基本单位
       unit: p.unit,
       source: `${meta.deviceName || meta.designator} 手册，第 ${p.page} 页，${p.section}`,
       page: p.page,
@@ -405,7 +465,6 @@ function toDatasheetEntry(params, meta) {
     if (p.max !== null && p.max !== undefined) e.max = p.max;
     if (p.pin) e.pin = p.pin;
     if (p.conditions) e.conditions = p.conditions;
-    if (p.rawUnit && p.rawUnit !== p.unit) e.rawUnit = p.rawUnit;
     parameters[key] = e;
   }
   return parameters;

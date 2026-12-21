@@ -34,6 +34,16 @@ const REGISTRY = {
     defaultModel: 'qwen-plus',
     vendor: '阿里云百炼（通义千问）',
   },
+  // 阿里云百炼托管的 DeepSeek。baseURL 与 qwen 完全相同（同为百炼 OpenAI 兼容端点），
+  // 区别只在模型族。之所以单独登记而不是复用 qwen + --model 覆盖：
+  // 产物里的 generatedBy.vendor 会被写成"通义千问"，多家横向实测的厂商记录就错了。
+  'bailian-deepseek': {
+    kind: 'openai-compatible',
+    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    envKey: 'DASHSCOPE_API_KEY',
+    defaultModel: 'deepseek-v4.1-flash-1017',
+    vendor: '阿里云百炼（DeepSeek）',
+  },
   kimi: {
     kind: 'openai-compatible',
     baseURL: 'https://api.moonshot.cn/v1',

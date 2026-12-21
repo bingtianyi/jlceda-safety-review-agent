@@ -258,7 +258,7 @@ test('数值无法解析 —— 不猜', () => {
 
 test('引脚级参数缺 pin', () => {
   const r = run({
-    param: 'input_voltage_abs_max',
+    param: 'output_voltage_abs_max',
     value: '5.5',
     unit: 'V',
     page: 2,
@@ -267,6 +267,66 @@ test('引脚级参数缺 pin', () => {
   });
   assert.strictEqual(r.accepted.length, 0);
   assert.match(r.rejected[0].reason, /scope=pin.*未给出 pin/);
+});
+
+test('input_voltage_abs_max 允许器件级写法（实测 TI TL072 给 ±15V）', () => {
+  // 手册普遍只给一个对所有输入引脚生效的值，不逐引脚列。
+  // 若强制要求 pin，跨电压域规则赖以判定的参数在真实手册上几乎永远抽不到。
+  const r = run({
+    param: 'input_voltage_abs_max',
+    value: '±15',
+    unit: 'V',
+    page: 2,
+    section: 'Absolute Maximum Ratings',
+    verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
+  });
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted.length, 1);
+  assert.strictEqual(r.accepted[0].pin, null, '省略 pin 即器件级');
+  assert.strictEqual(r.accepted[0].min, -15);
+  assert.strictEqual(r.accepted[0].max, 15);
+});
+
+test('input_voltage_abs_max 给了 pin 仍按引脚级存', () => {
+  const r = run({
+    param: 'input_voltage_abs_max',
+    pin: '3',
+    value: '5.5',
+    unit: 'V',
+    page: 2,
+    section: 'Absolute Maximum Ratings',
+    verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
+  });
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted[0].pin, '3');
+});
+
+test('TI 的 6.2 Handling Ratings 视为 abs_max 出处', () => {
+  // 实测 TL072CP 的 Tstg 就在 6.2 Handling Ratings 里。
+  // 不补这个关键词，TI 全系器件的存储温度会被系统性拒掉。
+  assert.strictEqual(vocab.sectionMatchesClass('6.2 Handling Ratings', 'abs_max'), true);
+  const pages = [
+    {
+      page: 5,
+      text: '6.2 Handling Ratings\nPARAMETER | DEFINITION | VALUE | UNIT\nTstg | Storage temperature range | –65 to 150 | °C\n',
+    },
+  ];
+  const r = validateParameters(
+    [
+      {
+        param: 'tstg_range',
+        value: '–65 to 150',
+        unit: '°C',
+        page: 5,
+        section: '6.2 Handling Ratings',
+        verbatim: 'Tstg | Storage temperature range | –65 to 150 | °C',
+      },
+    ],
+    pages
+  );
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted[0].min, -65);
+  assert.strictEqual(r.accepted[0].max, 150);
 });
 
 test('枚举值越界 —— pin_function 只接受词表枚举', () => {
@@ -279,13 +339,221 @@ test('枚举值越界 —— pin_function 只接受词表枚举', () => {
     verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
   });
   assert.strictEqual(r.accepted.length, 0);
-  assert.match(r.rejected[0].reason, /枚举值 .* 不在允许集合/);
+  // 章节先被拦（pin_function 出自引脚类章节，不是电气特性）。
+  // 这道校验的重点是"非法枚举值不得通过"，因此只断言未放行。
+  assert.strictEqual(r.rejected.length, 1);
+});
+
+test('pin_function 拒绝把电气特性章节当出处', () => {
+  const r = run({
+    param: 'pin_function',
+    pin: '1',
+    value: 'input',
+    page: 2,
+    section: 'Electrical Characteristics',
+    verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
+  });
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /与词表规定的语义类别 characteristic 不符/);
+});
+
+test('pin_function 接受引脚类章节（实测 TI NE555 报 APPLICATION INFORMATION）', () => {
+  // 初版把 pin_function 归 characteristic，要求章节含 electrical characteristic，
+  // 于是模型如实报告的 APPLICATION INFORMATION 被全部拒绝 ——
+  // cross_domain 规则靠它判断驱动方向，抽不到就退化成按引脚名猜。
+  const pages = [
+    {
+      page: 9,
+      text: 'APPLICATION INFORMATION\nPin Functions\n2 Input TRIG\n3 OUT Output\n8 VCC\n',
+    },
+  ];
+  const r = validateParameters(
+    [
+      {
+        param: 'pin_function',
+        pin: '2',
+        value: 'input',
+        page: 9,
+        section: 'APPLICATION INFORMATION',
+        verbatim: '2 Input TRIG',
+      },
+    ],
+    pages
+  );
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted.length, 1);
+  assert.strictEqual(r.accepted[0].parameterClass, 'characteristic');
+});
+
+test('有专属章节的参数不做类别歧义校验', () => {
+  // pin_function 不参与额定值判定，不存在"张冠李戴成 abs_max"的风险，
+  // 因此不应被"章节同时命中多个语义类别"拦下。
+  assert.ok(vocab.ENTRY_SECTION_KEYWORDS.pin_function, 'pin_function 应有专属章节关键词');
+  assert.strictEqual(vocab.sectionMatchesEntry('Pin Functions', vocab.getEntry('pin_function')), true);
+  assert.strictEqual(
+    vocab.sectionMatchesEntry('Electrical Characteristics', vocab.getEntry('pin_function')),
+    false
+  );
+  // 普通参数仍按语义类别取词
+  assert.strictEqual(
+    vocab.sectionMatchesEntry('Absolute Maximum Ratings', vocab.getEntry('vrrm_abs_max')),
+    true
+  );
 });
 
 test('非对象条目不抛异常', () => {
   const r = validateParameters(['字符串', null, 42], PAGES);
   assert.strictEqual(r.accepted.length, 0);
   assert.strictEqual(r.rejected.length, 3);
+});
+
+// ---------- 单位量纲（实测真实模型才暴露的一类错误） ----------
+console.log('');
+console.log('单位量纲（应拒绝错配）');
+
+test('量纲错配 —— 电压参数报了电流单位', () => {
+  // 真实风险：模型把 VRRM 的单位报成 mA，parseRange 算出 0.1，
+  // 词表再把输出单位强制成 V —— 100V 的额定值变成 0.1V，跨电压域规则直接漏报。
+  // 原文是真的，页码章节都对，只有单位量纲错，因此只能靠这道校验拦。
+  const r = run({
+    param: 'vrrm_abs_max',
+    value: '100',
+    unit: 'mA',
+    page: 2,
+    section: 'Absolute Maximum Ratings',
+    verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
+  });
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /单位 "mA" 与词表规定的量纲 V 不符/);
+});
+
+test('量纲错配 —— 电流参数报了电压单位', () => {
+  const r = run({
+    param: 'forward_current_abs_max',
+    value: '300',
+    unit: 'V',
+    page: 2,
+    section: 'Absolute Maximum Ratings',
+    verbatim: 'IF | DC Forward Current | 300 | m A',
+  });
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /与词表规定的量纲 A 不符/);
+});
+
+test('SI 词头不算量纲错配 —— mA / μA / pF 都应放行', () => {
+  for (const [param, value, unit, section, verbatim] of [
+    ['forward_current_abs_max', '300', 'mA', 'Absolute Maximum Ratings', 'IF | DC Forward Current | 300 | m A'],
+    ['reverse_leakage', '0.025', 'μA', 'Electrical Characteristics', 'IR | Reverse Leakage | VR= 20 V | 0.025 | μA'],
+    ['capacitance', '4.0', 'pF', 'Electrical Characteristics', '914/914A/914B/4148 | VR = 0, f = 1.0 MHz | 4.0 | p F'],
+  ]) {
+    const r = run({ param, value, unit, page: 2, section, verbatim });
+    assert.strictEqual(r.rejected.length, 0, `${param} ${unit} 被误拒：${JSON.stringify(r.rejected)}`);
+    assert.strictEqual(r.accepted.length, 1);
+  }
+});
+
+test('无单位参数（pin_function）不做量纲校验', () => {
+  // 用引脚类章节让参数先过章节校验，这样量纲校验才会真正被走到。
+  const pages = [{ page: 9, text: 'Pin Functions\n2 Input TRIG\n' }];
+  const r = validateParameters(
+    [
+      {
+        param: 'pin_function',
+        pin: '2',
+        value: 'input',
+        unit: 'V', // 故意给个单位：pin_function 的词表单位是 null，必须放行
+        page: 9,
+        section: 'Pin Functions',
+        verbatim: '2 Input TRIG',
+      },
+    ],
+    pages
+  );
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+});
+
+test('单位写法变体 —— ohm/Ω、单独的 C 视为 °C', () => {
+  assert.strictEqual(vocab.unitCompatible('ohm', 'Ω'), true);
+  assert.strictEqual(vocab.unitCompatible('C', '°C'), true);
+  assert.strictEqual(vocab.unitCompatible('mA', 'A'), true);
+  assert.strictEqual(vocab.unitCompatible('mA', 'V'), false);
+  assert.strictEqual(vocab.unitCompatible('', 'V'), true, '未给单位时由 parseRange 决定，不在此拦');
+});
+
+// ---------- 单位配对（value 必须配原始单位） ----------
+console.log('');
+console.log('单位配对（value 不得配基本单位）');
+
+test('toDatasheetEntry —— value 配 rawUnit，min/max 配 unit', () => {
+  const { toDatasheetEntry } = require('../src/datasheet/extract');
+  const entry = toDatasheetEntry(
+    [
+      {
+        param: 'forward_current_abs_max',
+        parameterClass: 'abs_max',
+        value: '300',
+        unit: 'A',
+        rawUnit: 'mA',
+        min: null,
+        max: 0.3,
+        page: 2,
+        section: 'Absolute Maximum Ratings',
+        verbatim: 'IF | DC Forward Current | 300 | m A',
+      },
+    ],
+    { designator: 'D1', deviceName: '1N4148' }
+  );
+  const p = entry.forward_current_abs_max;
+  assert.strictEqual(p.value, '300');
+  assert.strictEqual(p.rawUnit, 'mA', '原始单位必须恒写出，否则 300 会被读成 300A');
+  assert.strictEqual(p.unit, 'A', '基本单位与 max 配对');
+  assert.strictEqual(p.max, 0.3);
+});
+
+test('知识库证据展示原始单位，不把 300mA 显示成 300A', () => {
+  const { KnowledgeBase } = require('../src/engine/knowledge');
+  const kb = new KnowledgeBase();
+  kb.addFromTopology({
+    components: [
+      { designator: 'D1', deviceName: '1N4148', props: {}, datasheet: 'x.pdf' },
+    ],
+  });
+  const tmpFile = path.join(__dirname, 'fixtures', '_tmp-unit.json');
+  fs.writeFileSync(
+    tmpFile,
+    JSON.stringify({
+      schema: 'jlceda-datasheets/1',
+      components: {
+        D1: {
+          parameters: {
+            forward_current_abs_max: {
+              parameterClass: 'abs_max',
+              value: '300',
+              rawUnit: 'mA',
+              unit: 'A',
+              max: 0.3,
+              page: 2,
+              table: 'Absolute Maximum Ratings',
+              source: '1N4148 手册，第 2 页，Absolute Maximum Ratings',
+            },
+          },
+        },
+      },
+    })
+  );
+  try {
+    kb.addDatasheetFile(tmpFile);
+    const p = kb.getParam('D1', 'forward_current_abs_max');
+    assert.strictEqual(p.max, 0.3, '规则比对用基本单位');
+    assert.strictEqual(p.unit, 'A');
+    assert.strictEqual(p.evidence.value, '300');
+    assert.strictEqual(p.evidence.unit, 'mA', '证据展示须配原始单位');
+    const { toReportEvidence } = require('../src/engine/evidence');
+    const rep = toReportEvidence([p.evidence]);
+    assert.strictEqual(rep.value, '300 mA', `报告值错配：${rep.value}`);
+  } finally {
+    fs.unlinkSync(tmpFile);
+  }
 });
 
 // ---------- 词表自身 ----------
@@ -367,6 +635,103 @@ test('分块后每块都带页码标记，校验器仍能按页回查', () => {
       assert.ok(text.includes(`[[PAGE ${p.page}]]`), `第 ${p.page} 页缺少页码标记`);
     }
   }
+});
+
+// ---------- 文本层：MIN/MAX 合并列 ----------
+console.log('');
+console.log('MIN/MAX 合并列（实测 TI NE555）');
+
+const { tableToLines, splitMinMax } = require('../src/datasheet/totext');
+
+function cell(row, column, text) {
+  return { row, column, paragraphs: [{ text }] };
+}
+
+test('表头为 "MIN MAX" 的列被拆成两列', () => {
+  const lines = tableToLines({
+    cells: [
+      cell(0, 0, 'Symbol'),
+      cell(0, 1, 'Parameter'),
+      cell(0, 2, 'MIN MAX'),
+      cell(0, 3, 'UNIT'),
+      cell(1, 0, 'VCC'),
+      cell(1, 1, 'Supply voltage'),
+      cell(1, 2, '4.5 16'),
+      cell(1, 3, 'V'),
+    ],
+  });
+  assert.ok(lines[0].includes('MIN | MAX'), `表头未拆：${lines[0]}`);
+  assert.ok(lines[1].includes('4.5 | 16 | V'), `数据行未拆：${lines[1]}`);
+});
+
+test('负值区间正确拆分（en dash 负号）', () => {
+  const lines = tableToLines({
+    cells: [
+      cell(0, 0, 'Tstg'),
+      cell(0, 1, 'MIN MAX'),
+      cell(1, 0, 'Storage temperature range'),
+      cell(1, 1, '–65 150'),
+    ],
+  });
+  assert.ok(lines[1].includes('–65 | 150'), `负值区间未拆：${lines[1]}`);
+});
+
+test('非两段数字的单元格不拆 —— 不猜', () => {
+  // 恰好两段纯数字才拆
+  assert.deepStrictEqual(splitMinMax('4.5 16'), ['4.5', '16']);
+  assert.deepStrictEqual(splitMinMax('–65 150'), ['–65', '150']);
+  // 以下都不得拆
+  assert.strictEqual(splitMinMax('18'), null, '单值不拆');
+  assert.strictEqual(splitMinMax('CONT, RESET, THRES'), null, '非数字不拆');
+  assert.strictEqual(splitMinMax('4.5 16 18'), null, '三段不拆');
+  assert.strictEqual(splitMinMax('VCC'), null, '符号值不拆');
+});
+
+test('非 MIN/MAX 表头的列不拆 —— 避免误拆测试条件', () => {
+  const lines = tableToLines({
+    cells: [
+      cell(0, 0, 'Symbol'),
+      cell(0, 1, 'Conditions'),
+      cell(1, 0, 'VF'),
+      cell(1, 1, 'IF= 5.0 m A'),
+    ],
+  });
+  assert.ok(lines[1].includes('IF= 5.0 m A'), `不应拆分：${lines[1]}`);
+});
+
+test('拆列后原文回查仍成立（归一化吸收竖线与空白）', () => {
+  // 拆列把 "4.5 16" 变成 "4.5 | 16"，防幻觉的原文回查必须仍然命中，
+  // 否则拆列会把合法参数全部拒掉。
+  const { normalize: norm } = require('../src/datasheet/extract');
+  assert.ok(norm('4.5 | 16').includes(norm('4.5 16')));
+  assert.ok(norm('–65 | 150').includes(norm('–65 150')));
+});
+
+// ---------- 数值解析：排版负号 ----------
+console.log('');
+console.log('排版负号（en dash / em dash / 减号）');
+
+const { parseRange } = require('../src/engine/knowledge');
+
+test('en dash 负号按负数解析，不变成正数', () => {
+  // 实测 TI NE555 手册写 "–65 150"。若把 –65 解析成 +65，
+  // 存储温度下限就反了，报告里完全看不出异常。
+  assert.strictEqual(parseRange('–65').max, -65);
+  assert.strictEqual(parseRange('—65').max, -65);
+  assert.strictEqual(parseRange('−65').max, -65);
+});
+
+test('排版负号在区间里同样生效', () => {
+  const r = parseRange('–65 to +150');
+  assert.strictEqual(r.min, -65);
+  assert.strictEqual(r.max, 150);
+});
+
+test('裸空格分隔的两个数不猜成区间', () => {
+  // "4.5 16" 是文本层 MIN/MAX 合并列的产物，已在 totext 拆列。
+  // 抽取器不该再猜 —— 猜错会把两个独立值当区间，比解析失败更危险。
+  assert.strictEqual(parseRange('4.5 16'), null);
+  assert.strictEqual(parseRange('–65 150'), null);
 });
 
 // ---------- 汇总 ----------

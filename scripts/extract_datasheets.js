@@ -17,6 +17,9 @@
 //   --no-fetch            不下载，只用缓存里已有的 PDF
 //   --force               覆盖已有输出文件（默认是合并）
 //   --max-chars <n>       单次送入模型的手册字符上限（默认 120000）
+//   --max-tokens <n>      单次调用的输出 token 上限（默认 16384）。
+//                         推理模型会先消耗 token 思考，预算太小会导致正文为空、
+//                         finish_reason=length，表现为"一个参数都没抽到"。
 //   --list-providers      列出可用厂商与密钥配置状态后退出
 //
 // 密钥：只从环境变量读，见 --list-providers 的输出。仓库里不出现任何密钥。
@@ -39,7 +42,7 @@ const REPO = path.resolve(__dirname, '..');
 const argv = process.argv.slice(2);
 
 // 带值的选项；解析时跳过它们后面的那个值，剩下的第一个裸参数就是 case 目录。
-const VALUE_OPTS = new Set(['--provider', '--model', '--designator', '--klass', '--out', '--cache', '--max-chars']);
+const VALUE_OPTS = new Set(['--provider', '--model', '--designator', '--klass', '--out', '--cache', '--max-chars', '--max-tokens']);
 const FLAG_OPTS = new Set(['--no-fetch', '--force', '--list-providers']);
 
 const opts = {};
@@ -91,6 +94,7 @@ const model = opt('--model') || null;
 const outPath = opt('--out') || path.join(caseDir, 'datasheets.json');
 const cacheDir = opt('--cache') || path.join(REPO, '.cache', 'pdfs');
 const maxChars = Number(opt('--max-chars') || 120000);
+const maxTokens = opt('--max-tokens') ? Number(opt('--max-tokens')) : null;
 const noFetch = flag('--no-fetch');
 const force = flag('--force');
 const onlyDesignator = opt('--designator') ? opt('--designator').split(',').map((s) => s.trim()) : null;
@@ -218,7 +222,7 @@ async function fetchPdf(c) {
           manufacturerPart: c.manufacturerPart,
           pages,
         },
-        { provider, model, maxChars }
+        { provider, model, maxChars, maxTokens }
       );
     } catch (e) {
       console.log(`失败：${e.message.split('\n')[0]}`);

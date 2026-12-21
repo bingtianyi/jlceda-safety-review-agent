@@ -93,11 +93,11 @@ node eval/run_eval.js
 node scripts/extract_datasheets.js --list-providers
 
 # 设置密钥（只从环境变量读，仓库里不出现任何密钥）
-export DEEPSEEK_API_KEY="你的密钥"
+export DASHSCOPE_API_KEY="你的密钥"
 
 # 抽取（结果写入 <case-dir>/datasheets.json，review.js 会自动读取）
 node scripts/extract_datasheets.js cases/case1-quickstart-baseline \
-  --provider deepseek --klass ic,diode,transistor
+  --provider bailian-deepseek --klass ic,diode,transistor
 ```
 
 产物 `datasheets.json` 记录 `generatedBy`（厂商 / 模型 / 时间）。
@@ -105,7 +105,19 @@ node scripts/extract_datasheets.js cases/case1-quickstart-baseline \
 
 抽取器对模型输出做六道机器校验，任何一道不过即拒绝该参数并记入 `rejected`：
 参数名须在受控词表内、`parameterClass` 由词表决定、声称章节须与类别相符、
-章节不得类别歧义、章节须真实存在于该页、**引用的原文必须真的出现在该页**（防幻觉）。
+章节不得类别歧义、章节须真实存在于该页、**引用的原文必须真的出现在该页**（防幻觉）、
+**单位量纲须与词表一致**（剥离 SI 词头后比对）。
+
+> 单位量纲这道校验是实测后才补的：模型若把电压参数报成 `mA`，数值会被解析成 0.1，
+> 而词表又把输出单位强制写成 `V` —— 一个 100V 的额定值变成 0.1V，规则直接漏报，
+> 且产物看起来完全合法。这类错误原文回查拦不住：原文是真的，只是配错了单位。
+
+**抽取结果不保证幂等。** 实测 `temperature=0` 下同一份手册两次运行，
+个别参数一次被接受、一次因原文回查被拒。判定环节是确定性的，但 `datasheets.json`
+一旦提交就是快照 —— 横向评测时必须固定同一份产物再比引擎，不能每次重抽。
+
+**推理模型需要足够的输出预算。** 默认 `--max-tokens 16384`；预算不足时正文返回空串、
+`finish_reason=length`，抽取器会明确报"预算耗尽"而不是伪装成格式错。
 
 抽取与校验本身不依赖模型密钥，可离线验证：
 

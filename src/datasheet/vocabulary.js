@@ -26,6 +26,11 @@ const SECTION_KEYWORDS = {
     'absolute maximum rating',
     'absolute maximum',
     'maximum rating',
+    // TI 的固定章节惯例：存储温度等"操作/储存限值"单列在 Handling Ratings，
+    // 语义上等同绝对最大额定值（超过即可能损坏器件）。
+    // 实测 TL072CP 的 Tstg 就在 6.2 Handling Ratings 里，不补这个关键词，
+    // 跨厂商抽取时 TI 全系器件的存储温度都会被系统性拒掉。
+    'handling rating',
     '极限参数',
     '绝对最大额定值',
     '最大额定值',
@@ -48,7 +53,8 @@ const SECTION_KEYWORDS = {
 };
 
 // ---------- 词表 ----------
-// scope: 'device' 器件级；'pin' 引脚级（需同时给出 pin 号）
+// scope: 'device' 器件级；'pin' 引脚级（需同时给出 pin 号）；
+//        'pin_or_device' 两种写法手册都有（pin 可给可省，省略即器件级）
 // valueType: 'quantity' 数值；'enum' 枚举（引脚功能）
 const VOCABULARY = [
   // --- 电压类绝对最大额定值 ---
@@ -56,9 +62,16 @@ const VOCABULARY = [
     param: 'input_voltage_abs_max',
     cls: 'abs_max',
     unit: 'V',
-    scope: 'pin',
+    // 手册有两种写法：逐引脚给（"VI/O, pin 3: 5.5V"）与器件级给一个值
+    // （TI TL072: "VI Input voltage | ±15 | V"，对所有输入引脚生效）。
+    // 实测 TI/ST 普遍是后者。若强制要求 pin，跨电压域规则赖以判定的那一个参数
+    // 在真实手册上几乎永远抽不到 —— 规则会退化成"依据不足"，看起来像诚实，
+    // 实际是词表把可读的值挡在了门外。
+    // 因此允许省略 pin：省略即器件级，下游 knowledge.getAbsMaxInputVoltage
+    // 本来就是"先取引脚专属，再退器件级"，语义一致。
+    scope: 'pin_or_device',
     valueType: 'quantity',
-    desc: '引脚允许的最大输入电压（超过即可能损坏该引脚）',
+    desc: '输入引脚允许的最大输入电压（超过即可能损坏该引脚）',
     hint: '常见符号 VI、VIN、VI/O、Input Voltage；注意区分"相对地"与"相对 VCC"',
   },
   {
@@ -274,6 +287,101 @@ const VOCABULARY = [
   },
 ];
 
+// ---------- 参数专属章节关键词 ----------
+// 少数参数的出处章节不属于任何语义类别，必须单独声明。
+//
+// 【pin_function 为什么不能套用 characteristic】
+// 初版把 pin_function 归入 characteristic，校验要求出处章节含
+// "electrical characteristic" 之类的关键词。实测 TI NE555：引脚功能写在
+// "APPLICATION INFORMATION" 的引脚图里，模型如实报告后被全部拒绝。
+// 后果不是"少抽一个参数"—— cross_domain 规则靠 pin_function 判断引脚是
+// 驱动还是接收，抽不到就退化成按引脚名猜，方向判错的概率显著上升。
+//
+// 因此这类参数自带章节关键词，但仍保留 parameterClass（它决定语义类别，
+// 与出处章节是两件事）。
+const ENTRY_SECTION_KEYWORDS = {
+  pin_function: [
+    'pin function',
+    'pin description',
+    'pin configuration',
+    'pin assignment',
+    'terminal function',
+    'application information',
+    // 实测 TI NE555：引脚图印在功能框图里，模型如实报告该章节名。
+    // 框图上的引脚编号与名称同样是可核验的引脚功能出处。
+    'functional block diagram',
+    'block diagram',
+    // 实测 TI TL072：引脚图在首页的 "Terminal Out Drawings"（封装引脚图），
+    // 里面是 "1 8 NC VCC+ 2OUT ..." 这类编号与名称的对应。
+    'terminal out drawing',
+    'package outline',
+    'pin out',
+    'pinout',
+    '引脚功能',
+    '引脚描述',
+    '引脚定义',
+    '管脚功能',
+  ],
+};
+
+function keywordsFor(entry) {
+  if (!entry) return [];
+  return ENTRY_SECTION_KEYWORDS[entry.param] || SECTION_KEYWORDS[entry.cls] || [];
+}
+
+// 该章节是否与该参数的出处要求相符
+function sectionMatchesEntry(section, entry) {
+  const s = String(section || '').toLowerCase();
+  if (!s) return false;
+  return keywordsFor(entry).some((k) => s.includes(k.toLowerCase()));
+}
+
+// 该页正文是否含有该参数出处类别的关键词
+function containsEntryKeyword(text, entry) {
+  return keywordsFor(entry).some((k) => containsKeyword(text, k));
+}
+
+// ---------- 单位量纲 ----------
+// 模型报告的单位必须与词表声明的量纲一致（允许 SI 词头）。
+//
+// 【为什么必须有这道校验】
+// 初版只校验参数名、类别、章节、原文，从不校验单位。后果是：
+// 模型若把 VRRM（电压）报成 unit="mA"，parseRange 会算出 0.1，
+// 而词表又把输出 unit 强制写成 "V" —— 于是一个 100V 的额定值
+// 变成了 0.1V，跨电压域规则会直接漏报，且产物看起来完全合法。
+// 这类错误无法靠"原文回查"拦截：原文是真的，只是被配错了单位。
+//
+// 因此规则是：剥离 SI 词头后，基本单位必须与词表一致。
+// 模型没给单位时不拦（由 parseRange 决定能否解析），给了就必须对得上。
+
+// 手册里的写法变体：ohm 与 Ω 等价；单独的 C 在温度上下文里就是 °C。
+function normalizeUnit(u) {
+  return String(u || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/ohm/g, 'ω')
+    .replace(/^c$/, '°c');
+}
+
+// 剥掉开头的单个 SI 词头。
+// 词表用到的基本单位（V A W F °C °C/W Ω）都不以这些字母开头，
+// 因此不会把基本单位本身误剥成词头。
+function stripSiPrefix(u) {
+  const s = normalizeUnit(u);
+  const m = s.match(/^[pnuμmkkg](.+)$/);
+  // 正则只有一个捕获组，词头后的部分在 m[1]
+  return m ? m[1] : s;
+}
+
+// 模型给的单位与词表单位是否同量纲。
+// vocabUnit 为 null（无单位参数，如 pin_function）时一律放行。
+function unitCompatible(modelUnit, vocabUnit) {
+  if (!vocabUnit) return true;
+  if (!modelUnit) return true;
+  return stripSiPrefix(modelUnit) === normalizeUnit(vocabUnit);
+}
+
 // ---------- 索引与查询 ----------
 const BY_PARAM = new Map(VOCABULARY.map((v) => [v.param, v]));
 
@@ -358,12 +466,19 @@ function summary() {
 module.exports = {
   VOCABULARY,
   SECTION_KEYWORDS,
+  ENTRY_SECTION_KEYWORDS,
   getEntry,
   isKnownParam,
   sectionMatchesClass,
+  sectionMatchesEntry,
+  keywordsFor,
   containsKeyword,
   containsClassKeyword,
+  containsEntryKeyword,
   tokenize,
   renderForPrompt,
+  normalizeUnit,
+  stripSiPrefix,
+  unitCompatible,
   summary,
 };

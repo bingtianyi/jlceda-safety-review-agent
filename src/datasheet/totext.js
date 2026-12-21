@@ -69,6 +69,27 @@ function parasText(paragraphs) {
 // 表格按行还原成 "列1 | 列2 | 列3"。
 // 平铺文本会把"符号 参数 值 单位"挤成一串，模型容易把相邻列配错；
 // 按行渲染保留了列对应关系，抽取准确率明显更好。
+//
+// 【MIN/MAX 合并列必须拆开】
+// 实测 TI NE555 手册：Absolute Maximum Ratings 表的表头是 "MIN MAX"，
+// PDF 结构化输出把这两列并成了一个单元格，值形如 "4.5 16"、"-65 150"。
+// 不拆的话，模型只能照抄 "4.5 16"，而 parseRange 不认无分隔符的两个数，
+// 于是所有区间型参数（工作电压、存储温度）被系统性拒掉 ——
+// 表现为"引擎诚实地说依据不足"，实际是文本层把可读的值弄丢了。
+//
+// 拆成两列后文本变成 "4.5 | 16 | V"，归一化回查仍然成立：
+// normalize() 会去掉空白与竖线，"4.5 16" 与 "4.5 | 16" 归一化后都是 "4.516"，
+// 因此"原文回查"这道防幻觉校验不受影响。
+function isMinMaxHeader(text) {
+  return /\bmin\b/i.test(text) && /\bmax\b/i.test(text);
+}
+
+// "4.5 16" / "-65 150" / "–40 105" —— 恰好两段、都是纯数字（可带正负号）
+function splitMinMax(text) {
+  const m = String(text).trim().match(/^([+\-–−]?\d+(?:\.\d+)?)\s+([+\-–−]?\d+(?:\.\d+)?)$/);
+  return m ? [m[1], m[2]] : null;
+}
+
 function tableToLines(block) {
   const cells = block.cells || [];
   const byRow = new Map();
@@ -79,9 +100,30 @@ function tableToLines(block) {
     if (!byRow.has(r)) byRow.set(r, []);
     byRow.get(r).push({ col: c.column === undefined ? 0 : c.column, text: t });
   }
+
+  // 找出 MIN/MAX 合并列：以最上面那一行为表头，列文本同时含 MIN 与 MAX
+  const headerRow = [...byRow.keys()].sort((a, b) => a - b)[0];
+  const minMaxCols = new Set();
+  if (headerRow !== undefined) {
+    for (const cell of byRow.get(headerRow)) {
+      if (isMinMaxHeader(cell.text)) minMaxCols.add(cell.col);
+    }
+  }
+
   const lines = [];
   for (const r of [...byRow.keys()].sort((a, b) => a - b)) {
-    const cols = byRow.get(r).sort((a, b) => a.col - b.col).map((x) => x.text);
+    const rowCells = byRow.get(r).sort((a, b) => a.col - b.col);
+    const cols = [];
+    for (const cell of rowCells) {
+      if (minMaxCols.has(cell.col)) {
+        const parts = r === headerRow ? ['MIN', 'MAX'] : splitMinMax(cell.text);
+        if (parts) {
+          cols.push(...parts);
+          continue;
+        }
+      }
+      cols.push(cell.text);
+    }
     lines.push(cols.join(' | '));
   }
   return lines;
@@ -218,4 +260,4 @@ function renderForPrompt(pages, opts) {
   return parts.join('\n\n');
 }
 
-module.exports = { pdfToPages, renderForPrompt, probeTools, fromStructure, fromPlainText };
+module.exports = { pdfToPages, renderForPrompt, probeTools, fromStructure, fromPlainText, tableToLines, splitMinMax, isMinMaxHeader };
