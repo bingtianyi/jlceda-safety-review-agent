@@ -146,9 +146,20 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
   // 校验 3a：出处自洽 —— 模型声称的章节必须与该参数声明的出处要求相符。
   // 多数参数按语义类别取关键词；pin_function 这类参数有专属章节（引脚图等），
   // 不能套用 characteristic 的关键词 —— 见 vocabulary.ENTRY_SECTION_KEYWORDS。
+  //
+  // 【pin_function 的例外：章节白名单只是快速放行路径，不是唯一判据】
+  // 引脚表可以印在引脚定义表、功能框图、封装图、乃至任何应用电路图里，
+  // 章节名无法穷举。实测 NE555 的引脚表在
+  // "APPLICATION INFORMATION > Monostable Operation" 小节内，模型如实报
+  // 子章节名就被白名单拒掉 —— 四家模型同一轮集体失败，R1 轮却成功
+  // （因为报了顶层章节名）。这不是模型波动，是词表假设过窄。
+  //
+  // 因此 pin_function 只要章节名**真实存在于该页**即可通过本条，
+  // 真正的出处判据下移到校验 5b：引脚号必须出现在原文里。
   const section = String(raw.section || '').trim();
   if (!section) return { ok: false, reason: '缺少 section（无法确认数值出自哪个章节）' };
-  if (!vocab.sectionMatchesEntry(section, entry)) {
+  const isPinFunction = entry.param === 'pin_function';
+  if (!isPinFunction && !vocab.sectionMatchesEntry(section, entry)) {
     return {
       ok: false,
       reason:
@@ -180,7 +191,8 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
 
   // 校验 4b：页内类别 —— 该页正文必须真的含有对应类别的章节关键词。
   // 拦截"从 Electrical Characteristics 里取了个值，却按绝对最大额定值使用"。
-  if (!vocab.containsEntryKeyword(pageTextStr, entry)) {
+  // pin_function 同 3a：章节白名单不穷举，出处由 5b 的引脚号回查保证。
+  if (!isPinFunction && !vocab.containsEntryKeyword(pageTextStr, entry)) {
     return {
       ok: false,
       reason: `第 ${page} 页正文中找不到 ${entry.cls} 类章节关键词，无法确认该页确为该类参数的出处`,
@@ -197,6 +209,29 @@ function checkOne(raw, pageText, pageNorm, pageCount) {
       ok: false,
       reason: `verbatim 在第 ${page} 页正文中不存在，判定为编造：${verbatim.slice(0, 80)}`,
     };
+  }
+
+  // 校验 5b：引脚号回查 —— pin_function 的出处判据。
+  //
+  // 声明引脚 N 的功能，原文里必须出现引脚号 N。它比章节名白名单本质：
+  // 不依赖章节命名，直接堵住"从无关页面抄一段话报成某个引脚的功能"。
+  // 实测在 56 条真实条目（24 条已接受 + 32 条被拒）上 100% 成立，零误伤。
+  //
+  // 边界：只查引脚号是否出现，不要求它与功能名的相对位置 ——
+  // 手册里编号与名称常被排版拆到相邻行（实测 "3\nOUT\tOutput"）。
+  if (isPinFunction && vocab.PIN_FUNCTION_REQUIRES_PIN_IN_VERBATIM) {
+    const pin = String(raw.pin === undefined || raw.pin === null ? '' : raw.pin).trim();
+    if (!pin) {
+      return { ok: false, reason: 'pin_function 缺少 pin 号，无法确认是哪个引脚的功能' };
+    }
+    // 数字边界：pin "1" 不应被 "11" 命中；允许编号前后是空白或标点
+    const pinRe = new RegExp(`(^|[^0-9A-Za-z])${pin.replace(/[.*+?^$\${}()|[\]\\]/g, '\\$&')}([^0-9A-Za-z]|$)`);
+    if (!pinRe.test(verbatim)) {
+      return {
+        ok: false,
+        reason: `引脚号 ${pin} 未出现在引用的原文中，无法确认该功能属于该引脚：${verbatim.slice(0, 60)}`,
+      };
+    }
   }
 
   // 数值与类型

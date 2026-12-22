@@ -345,6 +345,9 @@ test('枚举值越界 —— pin_function 只接受词表枚举', () => {
 });
 
 test('pin_function 拒绝把电气特性章节当出处', () => {
+  // pin_function 不再走章节白名单（引脚表可印在任何应用电路图里，
+  // 章节名无法穷举），出处改由"引脚号必须出现在原文"保证。
+  // 这条用例的原文里没有引脚号 1，仍须被拦下 —— 拦截理由变了，防线没松。
   const r = run({
     param: 'pin_function',
     pin: '1',
@@ -354,7 +357,150 @@ test('pin_function 拒绝把电气特性章节当出处', () => {
     verbatim: 'VRRM | Maximum Repetitive Reverse Voltage | 100 | V',
   });
   assert.strictEqual(r.accepted.length, 0);
-  assert.match(r.rejected[0].reason, /与词表规定的语义类别 characteristic 不符/);
+  assert.match(r.rejected[0].reason, /引脚号 1 未出现在引用的原文中/);
+});
+
+test('pin_function 放行真实应用电路图章节（实测 NE555 的 Monostable Operation）', () => {
+  // 正式评测踩到的坑：NE555 引脚表印在
+  // "APPLICATION INFORMATION > Monostable Operation" 小节内，
+  // 模型如实报子章节名就被白名单拒掉 —— 四家模型同一轮集体失败，
+  // 而 R1 轮报顶层章节名却成功。这不是模型波动，是词表假设过窄。
+  const pages = [
+    {
+      page: 9,
+      text: [
+        'NA555, NE555, SA555, SE555',
+        'APPLICATION INFORMATION',
+        'Monostable Operation',
+        'For monostable operation, any of these timers can be connected as shown in Figure 9.',
+        'VCC',
+        '5',
+        'RA',
+        'CONT',
+        '4',
+        'RESET',
+        '7',
+        'DISCH',
+        '6',
+        'THRES',
+        '2 Input TRIG',
+        '8',
+        'VCC  RL',
+        '3',
+        'OUT  Output',
+        'GND',
+        '1',
+        'Pin numbers shown are for the D, JG, P, PS, and PW packages.',
+        'Figure 9. Circuit for Monostable Operation',
+      ].join('\n'),
+    },
+  ];
+  const r = validateParameters(
+    [
+      { param: 'pin_function', pin: '2', value: 'input', page: 9, section: 'Monostable Operation', verbatim: '2 Input TRIG' },
+      { param: 'pin_function', pin: '3', value: 'output', page: 9, section: 'Monostable Operation', verbatim: '3\nOUT  Output' },
+      { param: 'pin_function', pin: '1', value: 'ground', page: 9, section: 'Monostable Operation', verbatim: 'OUT  Output\nGND\n1' },
+    ],
+    pages
+  );
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted.length, 3);
+});
+
+test('引脚号回查：声明的 pin 必须出现在原文里', () => {
+  const pages = [
+    {
+      page: 9,
+      text: ['Monostable Operation', '2 Input TRIG', '3 OUT Output', 'GND 1'].join('\n'),
+    },
+  ];
+  // 声明 pin 6 但原文只有 2/3/1 —— 必须拦下
+  const r = validateParameters(
+    [
+      { param: 'pin_function', pin: '6', value: 'input', page: 9, section: 'Monostable Operation', verbatim: '2 Input TRIG' },
+    ],
+    pages
+  );
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /引脚号 6 未出现/);
+});
+
+test('引脚号回查：数字边界 —— pin 1 不得被 11 命中', () => {
+  const pages = [
+    {
+      page: 9,
+      text: [
+        'Pin Configuration',
+        'Pin numbers shown are for the D and P packages.',
+        '11 Input TRIG',
+        '12 Output OUT',
+      ].join('\n'),
+    },
+  ];
+  // 原文只有 11 / 12，没有独立的 1 —— 数字边界必须拦住，
+  // 否则 pin 1 会被 "11" 里的字符命中。
+  const r = validateParameters(
+    [
+      {
+        param: 'pin_function',
+        pin: '1',
+        value: 'input',
+        page: 9,
+        section: 'Pin Configuration',
+        verbatim: '11 Input TRIG',
+      },
+    ],
+    pages
+  );
+  assert.strictEqual(r.accepted.length, 0, 'pin 1 被 11 误命中');
+  assert.match(r.rejected[0].reason, /引脚号 1 未出现/);
+});
+
+test('引脚号回查：编号被排版拆到相邻行仍须放行', () => {
+  // 实测原文形如 "3\nOUT\tOutput" —— 编号与名称分两行。
+  // 只查引脚号是否出现，不要求与功能名同行。
+  const pages = [
+    { page: 9, text: ['Pin Configuration', '3', 'OUT  Output'].join('\n') },
+  ];
+  const r = validateParameters(
+    [{ param: 'pin_function', pin: '3', value: 'output', page: 9, section: 'Pin Configuration', verbatim: '3\nOUT  Output' }],
+    pages
+  );
+  assert.strictEqual(r.rejected.length, 0, `被误拒：${JSON.stringify(r.rejected)}`);
+  assert.strictEqual(r.accepted.length, 1);
+});
+
+test('pin_function 缺 pin 号必须拒绝', () => {
+  const pages = [
+    { page: 9, text: ['Pin Configuration', '2 Input TRIG'].join('\n') },
+  ];
+  const r = validateParameters(
+    [{ param: 'pin_function', value: 'input', page: 9, section: 'Pin Configuration', verbatim: '2 Input TRIG' }],
+    pages
+  );
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /缺少 pin 号/);
+});
+
+test('pin_function 的章节仍须真实存在于该页（白名单放宽不等于放弃防编造）', () => {
+  const pages = [
+    { page: 9, text: ['Pin Configuration', '2 Input TRIG'].join('\n') },
+  ];
+  const r = validateParameters(
+    [
+      {
+        param: 'pin_function',
+        pin: '2',
+        value: 'input',
+        page: 9,
+        section: 'Fabricated Section Name',
+        verbatim: '2 Input TRIG',
+      },
+    ],
+    pages
+  );
+  assert.strictEqual(r.accepted.length, 0);
+  assert.match(r.rejected[0].reason, /在第 9 页正文中不存在，判定为编造/);
 });
 
 test('pin_function 接受引脚类章节（实测 TI NE555 报 APPLICATION INFORMATION）', () => {

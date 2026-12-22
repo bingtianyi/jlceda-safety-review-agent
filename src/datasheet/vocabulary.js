@@ -300,6 +300,8 @@ const VOCABULARY = [
 // 因此这类参数自带章节关键词，但仍保留 parameterClass（它决定语义类别，
 // 与出处章节是两件事）。
 const ENTRY_SECTION_KEYWORDS = {
+  // pin_function 的章节白名单保留作快速放行路径，但不再是唯一判据 ——
+  // 见下方 PIN_FUNCTION_REQUIRES_PIN_IN_VERBATIM。
   pin_function: [
     'pin function',
     'pin description',
@@ -323,6 +325,22 @@ const ENTRY_SECTION_KEYWORDS = {
     '管脚功能',
   ],
 };
+
+// 【pin_function 的出处判据：引脚号必须出现在原文里】
+//
+// 章节白名单对 pin_function 本质上是打补丁：引脚表可以印在引脚定义表、
+// 功能框图、封装图、乃至任何应用电路图里（实测 NE555 的引脚表在
+// "APPLICATION INFORMATION > Monostable Operation" 小节内，
+// 模型如实报子章节名就被白名单拒掉，四家模型同一轮集体失败）。
+// 每遇到一份新手册就补一个章节名，永远补不完。
+//
+// 更本质的判据是：**声明引脚 N 的功能，原文里必须出现引脚号 N**。
+// 它直接堵住"从无关页面抄一段话报成某个引脚的功能"，而且不依赖章节命名。
+// 实测在 56 条真实条目（24 条已接受 + 32 条被拒）上 100% 成立，零误伤。
+//
+// 这条判据与"章节须真实存在"、"原文回查"是叠加关系，不是替代：
+// 章节名不再做白名单穷举，但必须真实存在于该页，原文也必须能回查。
+const PIN_FUNCTION_REQUIRES_PIN_IN_VERBATIM = true;
 
 function keywordsFor(entry) {
   if (!entry) return [];
@@ -467,6 +485,7 @@ module.exports = {
   VOCABULARY,
   SECTION_KEYWORDS,
   ENTRY_SECTION_KEYWORDS,
+  PIN_FUNCTION_REQUIRES_PIN_IN_VERBATIM,
   getEntry,
   isKnownParam,
   sectionMatchesClass,

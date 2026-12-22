@@ -135,81 +135,113 @@ console.log(`重复: ${repeat} 次`);
 console.log('');
 
 // ---------- 指标计算 ----------
-// 分两层，不可混用：
+// 【指标必须端到端测，不能按参数名数】
 //
-// 【层 1：规则可用性】只对"有信号输入引脚"的器件有意义。
-//   cross_domain 规则要的是驱动方向 + 接收引脚电压上限，缺一个就退化成"依据不足"。
-//   二极管/电阻这类不接收信号的器件本来就没有 input_voltage_abs_max，
-//   把它们算进这一层会得到一个虚假的"不可用"——那是指标误用，不是模型问题。
-//   适用性按拓扑判定（引脚名是否像信号输入），不按器件类别硬编码，
-//   否则换一块板就要改脚本。
+// 第一版指标是"器件是否同时抽到 input_voltage_abs_max 与 pin_function"，
+// 加上"适用性按引脚名正则判定"。正式评测跑完立刻暴露出两个错误：
 //
-// 【层 2：额定值覆盖】对所有器件有意义。
-//   本项目定位是"跨手册电气安全裕量审查"，abs_max 级额定值是安全裕量的基础数据。
-//   哪怕当前只有一条规则消费它，抽取覆盖率本身也是核心指标。
+//   1. 要求单个器件同时具备两个参数是错的。
+//      U3（TL072）抽到了 input_voltage_abs_max，但 pin_function 为 0 ——
+//      因为运放引脚名 IN1+/OUT1 靠引脚名就能判方向，手册不必抽 pin_function。
+//      按第一版指标，四家的 U3 全被判"规则不可用"，而实际上规则跑得好好的。
+//
+//   2. 适用性按引脚名正则判定，把核心价值排除在指标外。
+//      U4（NE555）的 TRIG/THRES/CONT/RST/DISCH 从名字推不出方向，
+//      手册 pin_function 正是为它们准备的。用引脚名判适用性，
+//      等于把"手册补上引脚名判不出的方向"这件事排除在评价之外。
+//
+// 因此改为：把抽取产物喂给真实的规则模块，直接统计**方向可判定的引脚数**
+// 与 **abs_max 输入上限是否可得**。指标来自规则的实际行为，
+// 而不是我对"规则需要什么"的二次猜测 —— 后者已经证明会出错。
 
-// 这三组正则必须与 src/engine/rules/cross_domain.js 保持一致，
-// 否则评测指标和规则实际行为会脱节 —— 评测说"方向已判定"，规则却判成 unknown。
-// 极性后缀（IN1+ / VCC-）必须放行：运放是跨电压域最典型的受检器件，
-// 早期版本用 `$` 挡掉了尾部极性符号，导致 TL072 四个输入引脚全部判不出方向。
-const POLARITY_SUFFIX = '(?:[+-]|_?[PN])?';
-const PIN_NAME_RECEIVER = new RegExp(
-  `^(?:IN|VI|I\\d*|DIN|D\\d*|RX|CLKIN|EN|CE|CS|SDA|SCL)\\d*${POLARITY_SUFFIX}$`,
-  'i'
-);
-const PIN_NAME_DRIVER = new RegExp(
-  `^(?:OUT|VO|Q\\d*|DOUT|D\\d*|TX|CLKOUT|DRV)\\d*${POLARITY_SUFFIX}$`,
-  'i'
-);
-const PIN_NAME_POWER = new RegExp(
-  `^(?:VCC|VDD|VSS|VEE|VCAP|AVCC|DVCC|VBAT|VIN|VOUT|GND|AGND|PGND|DGND|V\\+|V-)${POLARITY_SUFFIX}$`,
-  'i'
-);
+const { pinFunction } = require('../src/engine/rules/cross_domain');
+const { buildKnowledgeBase } = require('../src/engine/knowledge');
+
+// 该器件的引脚数（拓扑是固定的，与模型无关）
+function pinsOf(topo2, designator) {
+  return topo2.pins.filter((p) => p.designator === designator);
+}
+
+// 把一次抽取产物写成 datasheets.json 片段，交给真实知识库
+function toDatasheetFile(accepted, designator) {
+  const parameters = {};
+  for (const a of accepted) {
+    const key = a.param === 'pin_function' && a.pin ? `pin_function_${a.pin}` : a.param;
+    const e = {
+      parameterClass: a.parameterClass,
+      value: a.value,
+      unit: a.unit,
+      source: `bench ${designator} 第 ${a.page} 页`,
+      page: a.page,
+      table: a.section,
+      verbatim: a.verbatim,
+    };
+    if (a.min !== null && a.min !== undefined) e.min = a.min;
+    if (a.max !== null && a.max !== undefined) e.max = a.max;
+    if (a.pin) e.pin = a.pin;
+    if (a.rawUnit) e.rawUnit = a.rawUnit;
+    parameters[key] = e;
+  }
+  return { schema: 'jlceda-datasheets/1', components: { [designator]: { parameters } } };
+}
 
 function evaluate(accepted, designator, topo2) {
   const params = accepted.map((a) => a.param);
-  const pins = topo2.pins.filter((p) => p.designator === designator);
+  const pins = pinsOf(topo2, designator);
 
-  // 该器件是否有信号输入引脚 —— 决定层 1 是否适用
-  const signalInPins = pins.filter((p) => PIN_NAME_RECEIVER.test(String(p.pinName || '').trim()));
-  const ruleApplicable = signalInPins.length > 0;
+  // 基线：不给手册时，光靠引脚名能判出多少方向
+  let baselineKnown = 0;
+  for (const p of pins) {
+    if (pinFunction(p, null).role !== 'unknown') baselineKnown++;
+  }
+
+  // 端到端：把产物交给真实知识库与 pinFunction。
+  // 知识库只接受文件路径，因此写临时文件 —— 这保证评测走的是与真实链路
+  // 完全相同的代码路径，而不是一条只在评测里存在的捷径。
+  const tmpFile = path.join(
+    REPO,
+    'tmp',
+    `bench-${process.pid}-${designator}-${Date.now()}.json`
+  );
+  fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
+  fs.writeFileSync(tmpFile, JSON.stringify(toDatasheetFile(accepted, designator)));
+  const kb = buildKnowledgeBase(topo2, [tmpFile]);
+  try {
+    fs.unlinkSync(tmpFile);
+  } catch (e) {
+    /* 临时文件清理失败不影响评测结果 */
+  }
+
+  let withDatasheet = 0;
+  const unknownPins = [];
+  for (const p of pins) {
+    const fn = pinFunction(p, kb);
+    if (fn.role !== 'unknown') withDatasheet++;
+    else unknownPins.push(`${p.pinNumber}:${p.pinName || '?'}`);
+  }
+
+  // 手册补上的方向 = 端到端比基线多出来的
+  const improvedPins = withDatasheet - baselineKnown;
 
   const absMaxInput = accepted.filter(
     (a) => a.param === 'input_voltage_abs_max' && a.parameterClass === 'abs_max'
   );
-  const pinFuncs = accepted.filter((a) => a.param === 'pin_function');
-
-  // 引脚名本身能判出方向的引脚数（与 cross_domain.js 的 pinFunction 回退逻辑一致）
-  let knownByName = 0;
-  for (const p of pins) {
-    const n = String(p.pinName || '').trim();
-    if (PIN_NAME_DRIVER.test(n) || PIN_NAME_RECEIVER.test(n) || PIN_NAME_POWER.test(n)) knownByName++;
-  }
-
-  // 手册补上的方向 = 手册给了功能、而引脚名判不出的引脚
-  const improvedPins = pinFuncs.filter((a) => {
-    const pin = pins.find((p) => String(p.pinNumber) === String(a.pin));
-    const n = String((pin && pin.pinName) || '').trim();
-    return !(PIN_NAME_DRIVER.test(n) || PIN_NAME_RECEIVER.test(n) || PIN_NAME_POWER.test(n));
-  }).length;
-
-  // 层 2：abs_max 级额定值
   const absMaxParams = accepted.filter((a) => a.parameterClass === 'abs_max');
 
   return {
     acceptedCount: accepted.length,
     paramNames: params,
-    // 层 1
-    ruleApplicable,
-    signalInPinCount: signalInPins.length,
+    // 方向判定（规则真正消费的）
+    totalPins: pins.length,
+    baselineKnown,
+    withDatasheet,
+    improvedPins,
+    unknownPins,
+    // 引脚名判不出、必须靠手册的引脚数 —— 这是手册抽取的真正用武之地
+    needsDatasheetPins: pins.length - baselineKnown,
+    // 接收上限
     hasAbsMaxInput: absMaxInput.length > 0,
     absMaxInputValue: absMaxInput.length ? absMaxInput[0].max : null,
-    pinFuncCount: pinFuncs.length,
-    totalPins: pins.length,
-    knownByNameOnly: knownByName,
-    improvedPins,
-    // 不适用时为 null，报告里显示"—"而不是"否" —— 避免把指标误用读成模型缺陷
-    ruleUsable: ruleApplicable ? absMaxInput.length > 0 && pinFuncs.length > 0 : null,
     // 层 2
     absMaxCount: absMaxParams.length,
     absMaxNames: absMaxParams.map((a) => a.param).sort(),
@@ -312,11 +344,11 @@ function evaluate(accepted, designator, topo2) {
         // 每完成一个器件立即落盘 —— 中断时已完成部分不丢
         flush(false);
 
-        const usableTxt = m.ruleUsable === null ? '—(不适用)' : m.ruleUsable ? 'Y' : 'N';
         console.log(
           `接受 ${String(m.acceptedCount).padStart(2)} 拒绝 ${String(ex.rejected.length).padStart(2)} ` +
-            `| absMax ${String(m.absMaxCount).padStart(2)} 条 | pinFunc ${m.pinFuncCount}/${m.totalPins} ` +
-            `(补 ${m.improvedPins}) | 规则可用 ${usableTxt} | ${(elapsedMs / 1000).toFixed(1)}s`
+            `| absMax ${String(m.absMaxCount).padStart(2)} 条 ` +
+            `| 方向 ${m.withDatasheet}/${m.totalPins}（引脚名 ${m.baselineKnown}，手册补 ${m.improvedPins}） ` +
+            `| 上限 ${m.hasAbsMaxInput ? m.absMaxInputValue + 'V' : '无'} | ${(elapsedMs / 1000).toFixed(1)}s`
         );
       }
     }
@@ -355,33 +387,35 @@ function buildReport(runs, modelList, targetList, repeatN) {
   L.push('> 横向评测必须固定同一份产物再比引擎，不能每次重抽。');
   L.push('');
 
-  // 主表：规则可用性
-  L.push('## 层 1：规则可用性（主指标）');
+  // 主表：方向判定
+  L.push('## 层 1：引脚方向判定（主指标，端到端）');
   L.push('');
-  L.push('`cross_domain` 规则只消费两个参数：`input_voltage_abs_max`（判定是否越限）与');
-  L.push('`pin_function_*`（判定驱动方向）。缺一个，规则就退化成"依据不足"。');
+  L.push('指标来自**规则的实际行为**：把抽取产物喂给真实的知识库与 `pinFunction`，');
+  L.push('统计方向可判定的引脚数。不按参数名计数 —— 那样测的是"模型报了什么"，');
+  L.push('而不是"规则能不能用上"。');
   L.push('');
-  L.push('**只对有信号输入引脚的器件统计。** 二极管、电阻这类不接收信号的器件本来就没有');
-  L.push('`input_voltage_abs_max`，算进这一层会得到虚假的"不可用"——那是指标误用，不是模型问题，');
-  L.push('故标"—（不适用）"。适用性按拓扑引脚名判定，不按器件类别硬编码。');
+  L.push('- **引脚名基线**：不给手册、光靠符号库引脚名能判出多少方向（与模型无关）');
+  L.push('- **手册补上**：端到端比基线多判出的引脚数 —— 这是抽取的真正贡献');
+  L.push('- **需手册**：引脚名判不出、只能靠手册的引脚数（NE555 的 TRIG/THRES 等）');
   L.push('');
-  L.push('| 模型 | 厂商 | 器件 | abs_max 输入上限 | 引脚功能 | 手册补上的方向 | 规则可用 |');
-  L.push('| --- | --- | --- | --- | --- | --- | --- |');
+  L.push('> **这张表第一版是错的。** 原指标要求单个器件同时具备 `input_voltage_abs_max`');
+  L.push('> 与 `pin_function`，且适用性按引脚名正则判定。正式评测跑完立刻暴露两个错误：');
+  L.push('> U3（TL072）靠引脚名就能判方向、手册不必抽 `pin_function`，按原指标四家全被判');
+  L.push('> "规则不可用"；U4（NE555）的功能引脚名判不出、正是靠手册补上，却被判"不适用"。');
+  L.push('> 教训：指标必须端到端测，对"规则需要什么"的二次猜测会出错。');
+  L.push('');
+  L.push('| 模型 | 厂商 | 器件 | 轮 | 方向已判 | 引脚名基线 | 手册补上 | 需手册 | 仍未知 | abs_max 上限 |');
+  L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const r of runs) {
     if (r.failed) {
-      L.push(`| \`${r.model}\` | - | ${r.designator} | 调用失败 | - | - | **否** |`);
+      L.push(`| \`${r.model}\` | - | ${r.designator} | ${r.round} | 调用失败 | - | - | - | - | - |`);
       continue;
     }
-    const usable =
-      r.ruleUsable === null ? '—（不适用）' : r.ruleUsable ? '是' : '**否**';
-    const absTxt = r.hasAbsMaxInput
-      ? `有（${r.absMaxInputValue}V）`
-      : r.ruleApplicable
-      ? '**无**'
-      : '—';
     L.push(
-      `| \`${r.model}\` | ${r.vendor} | ${r.designator} | ${absTxt} ` +
-        `| ${r.pinFuncCount}/${r.totalPins} | ${r.improvedPins} | ${usable} |`
+      `| \`${r.model}\` | ${r.vendor} | ${r.designator} | ${r.round} ` +
+        `| ${r.withDatasheet}/${r.totalPins} | ${r.baselineKnown} | **${r.improvedPins}** ` +
+        `| ${r.needsDatasheetPins} | ${r.unknownPins.length ? r.unknownPins.join(' ') : '—'} ` +
+        `| ${r.hasAbsMaxInput ? `${r.absMaxInputValue}V` : '—'} |`
     );
   }
   L.push('');
@@ -405,25 +439,50 @@ function buildReport(runs, modelList, targetList, repeatN) {
   // 汇总
   L.push('## 按模型汇总');
   L.push('');
-  L.push('| 模型 | 厂商 | 规则可用器件 | abs_max 合计 | 接受参数合计 | 拒绝合计 | 平均耗时 |');
-  L.push('| --- | --- | --- | --- | --- | --- | --- |');
+  L.push('| 模型 | 厂商 | 方向已判 | 手册补上 | abs_max 合计 | 接受 | 拒绝 | 平均耗时 |');
+  L.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const model of modelList) {
     const rs = runs.filter((r) => r.model === model);
     const ok = rs.filter((r) => !r.failed);
-    // 只在适用的器件里算规则可用性，分母是适用器件数而非全部
-    const applicable = ok.filter((r) => r.ruleApplicable);
-    const usable = applicable.filter((r) => r.ruleUsable).length;
+    const dirKnown = ok.reduce((s, r) => s + r.withDatasheet, 0);
+    const dirTotal = ok.reduce((s, r) => s + r.totalPins, 0);
+    const improved = ok.reduce((s, r) => s + r.improvedPins, 0);
     const absTotal = ok.reduce((s, r) => s + r.absMaxCount, 0);
     const acc = ok.reduce((s, r) => s + r.acceptedCount, 0);
     const rej = ok.reduce((s, r) => s + r.rejectedCount, 0);
     const avg = ok.length ? ok.reduce((s, r) => s + r.elapsedMs, 0) / ok.length / 1000 : 0;
     const vendor = ok.length ? ok[0].vendor : '-';
-    const usableTxt = applicable.length ? `${usable}/${applicable.length}` : '—（无适用器件）';
     L.push(
-      `| \`${model}\` | ${vendor} | ${usableTxt} | ${absTotal} | ${acc} | ${rej} | ${avg.toFixed(1)}s |`
+      `| \`${model}\` | ${vendor} | ${dirKnown}/${dirTotal} | **${improved}** ` +
+        `| ${absTotal} | ${acc} | ${rej} | ${avg.toFixed(1)}s |`
     );
   }
   L.push('');
+
+  // 稳定性：同一模型两轮的差异
+  if (repeatN > 1) {
+    L.push('## 抽取稳定性（同一模型两轮差异）');
+    L.push('');
+    L.push('抽取不幂等 —— 这张表量化它。若同一模型两轮的方向判定数不同，');
+    L.push('说明 `datasheets.json` 只能当快照用，横向评测必须固定产物再比引擎。');
+    L.push('');
+    L.push('| 模型 | 器件 | 各轮方向已判 | 各轮 abs_max | 是否一致 |');
+    L.push('| --- | --- | --- | --- | --- |');
+    for (const model of modelList) {
+      for (const t of targetList) {
+        const rs = runs.filter((r) => r.model === model && r.designator === t.designator && !r.failed);
+        if (rs.length < 2) continue;
+        const dirs = rs.map((r) => r.withDatasheet);
+        const abss = rs.map((r) => r.absMaxCount);
+        const same = new Set(dirs).size === 1 && new Set(abss).size === 1;
+        L.push(
+          `| \`${model}\` | ${t.designator} | ${dirs.join(' → ')} | ${abss.join(' → ')} ` +
+            `| ${same ? '一致' : '**不一致**'} |`
+        );
+      }
+    }
+    L.push('');
+  }
 
   // 拒绝原因分布
   L.push('## 拒绝原因分布');
