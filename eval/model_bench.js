@@ -220,6 +220,41 @@ function evaluate(accepted, designator, topo2) {
 (async () => {
   const runs = [];
 
+  // 增量落盘：每跑完一个器件就把快照写一次。
+  //
+  // 【为什么必须】
+  // 4 家 × 3 器件 × 2 轮 = 24 次调用，每次 100–150 秒（U3 有 30 页还会分块），
+  // 单次任务实测超过 40 分钟。若只在全部跑完后写盘，中途中断就全部白跑 ——
+  // 而中断恰恰是常态：超时、额度耗尽、手动 Ctrl-C。
+  // 增量落盘让任何时刻被中断都能拿到已完成部分，且产物如实标注是否完整。
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const outDir = path.join(REPO, 'eval', 'bench');
+  fs.mkdirSync(outDir, { recursive: true });
+  const outJson = path.join(outDir, `${stamp}${label ? `-${label}` : ''}.json`);
+
+  function flush(complete) {
+    fs.writeFileSync(
+      outJson,
+      JSON.stringify(
+        {
+          schema: 'jlceda-model-bench/1',
+          at: new Date().toISOString(),
+          caseDir,
+          models,
+          repeat,
+          // 中断的产物必须自报未完成，否则会被当成完整评测引用
+          complete,
+          completedRuns: runs.length,
+          totalRuns: models.length * repeat * targets.length,
+          note: '抽取不幂等：同一模型重跑结果可能不同，数字绑定到本快照',
+          runs,
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  }
+
   for (const model of models) {
     for (let r = 1; r <= repeat; r++) {
       for (const t of targets) {
@@ -247,6 +282,7 @@ function evaluate(accepted, designator, topo2) {
             model, round: r, designator: t.designator, deviceName: t.deviceName,
             failed: true, error: e.message.split('\n')[0].slice(0, 300),
           });
+          flush(false);
           continue;
         }
 
@@ -273,6 +309,9 @@ function evaluate(accepted, designator, topo2) {
           accepted: ex.accepted,
         });
 
+        // 每完成一个器件立即落盘 —— 中断时已完成部分不丢
+        flush(false);
+
         const usableTxt = m.ruleUsable === null ? '—(不适用)' : m.ruleUsable ? 'Y' : 'N';
         console.log(
           `接受 ${String(m.acceptedCount).padStart(2)} 拒绝 ${String(ex.rejected.length).padStart(2)} ` +
@@ -284,26 +323,7 @@ function evaluate(accepted, designator, topo2) {
   }
 
   // ---------- 写盘 ----------
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const outDir = path.join(REPO, 'eval', 'bench');
-  fs.mkdirSync(outDir, { recursive: true });
-  const outJson = path.join(outDir, `${stamp}${label ? `-${label}` : ''}.json`);
-  fs.writeFileSync(
-    outJson,
-    JSON.stringify(
-      {
-        schema: 'jlceda-model-bench/1',
-        at: new Date().toISOString(),
-        caseDir,
-        models,
-        repeat,
-        note: '抽取不幂等：同一模型重跑结果可能不同，数字绑定到本快照',
-        runs,
-      },
-      null,
-      2
-    ) + '\n'
-  );
+  flush(true);
 
   // ---------- 报告 ----------
   const md = buildReport(runs, models, targets, repeat);
