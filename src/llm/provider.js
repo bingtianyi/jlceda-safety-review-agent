@@ -104,6 +104,56 @@ const REGISTRY = {
   },
 };
 
+// ---------- 托管模型的实际厂商 ----------
+// 阿里云百炼这类聚合平台用同一个端点托管多家厂商的模型，
+// 端点相同不代表模型是同一家产的。若 vendor 只按 provider 记录，
+// `--provider qwen --model glm-5.4` 会把智谱的模型记成"通义千问"——
+// 横向评测的厂商维度就是假的，评审照着产物根本核不出用了谁家的模型。
+//
+// 因此 vendor 一律由**实际模型族**决定，只在无法识别时才退回端点预设。
+// 匹配按前缀且区分大小写顺序从长到短，避免 glm-5.4 被 qwen 之类的短前缀误伤。
+const MODEL_VENDORS = [
+  // 百炼托管的 DeepSeek（vanchin/、siliconflow/ 前缀是托管方命名空间，模型族仍是 DeepSeek）
+  ['vanchin/deepseek', 'DeepSeek（百炼托管）'],
+  ['siliconflow/deepseek', 'DeepSeek（百炼托管）'],
+  ['deepseek', 'DeepSeek（百炼托管）'],
+  // 智谱
+  ['zhipu/glm', '智谱 GLM（百炼托管）'],
+  ['cmaas-glm', '智谱 GLM（百炼托管）'],
+  ['glm', '智谱 GLM（百炼托管）'],
+  // 月之暗面
+  ['kimi/', '月之暗面 Kimi（百炼托管）'],
+  ['kimi', '月之暗面 Kimi（百炼托管）'],
+  // MiniMax
+  ['minimax/', 'MiniMax（百炼托管）'],
+  ['minimax', 'MiniMax（百炼托管）'],
+  // 阶跃星辰
+  ['stepfun/step', '阶跃星辰 StepFun（百炼托管）'],
+  // 小米
+  ['xiaomi/mimo', '小米 MiMo（百炼托管）'],
+  ['tongyi-xiaomi', '小米 MiMo（百炼托管）'],
+  // 蚂蚁
+  ['antdigital/ling', '蚂蚁 Ling（百炼托管）'],
+  // 通义千问（放在最后：它的前缀最短，容易误伤）
+  ['tongyi', '阿里云百炼（通义千问）'],
+  ['qwen', '阿里云百炼（通义千问）'],
+];
+
+// 端点是否属于聚合平台（只有聚合平台才需要按模型族反查厂商；
+// DeepSeek 官方端点下的 deepseek-chat 显然就是 DeepSeek，不必绕一圈）。
+const AGGREGATOR_HOSTS = ['dashscope.aliyuncs.com', 'openrouter.ai'];
+
+function vendorForModel(model, baseURL, fallbackVendor) {
+  const m = String(model || '').toLowerCase();
+  if (!m) return fallbackVendor;
+  const isAggregator = AGGREGATOR_HOSTS.some((h) => String(baseURL || '').includes(h));
+  if (!isAggregator) return fallbackVendor;
+  for (const [prefix, vendor] of MODEL_VENDORS) {
+    if (m.startsWith(prefix)) return vendor;
+  }
+  return fallbackVendor;
+}
+
 class LLMError extends Error {
   constructor(message, opts) {
     super(message);
@@ -282,7 +332,13 @@ async function chat(providerName, messages, opts) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const r = await impl(cfg, messages, o);
-      return { ...r, provider: providerName, vendor: cfg.vendor, attempts: attempt };
+      return {
+        ...r,
+        provider: providerName,
+        // vendor 由实际模型族决定：聚合平台下同一端点托管多家模型
+        vendor: vendorForModel(r.model, cfg.baseURL, cfg.vendor),
+        attempts: attempt,
+      };
     } catch (e) {
       lastErr = e;
       // 只重试可重试的错误（429 / 5xx / 网络 / 超时）。
@@ -294,4 +350,4 @@ async function chat(providerName, messages, opts) {
   throw lastErr;
 }
 
-module.exports = { chat, listProviders, resolveProvider, REGISTRY, LLMError };
+module.exports = { chat, listProviders, resolveProvider, vendorForModel, REGISTRY, LLMError };

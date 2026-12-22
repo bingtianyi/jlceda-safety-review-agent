@@ -24,10 +24,33 @@
 const { canSupportConfirmed, weakestLevel, toReportEvidence, missingList } = require('../evidence');
 const { classify } = require('../rails');
 
-const PIN_NAME_DRIVER = /^(OUT|VO|Q\d*|DOUT|D\d*|TX|CLKOUT|DRV)\d*$/i;
-const PIN_NAME_RECEIVER = /^(IN|VI|I\d*|DIN|D\d*|RX|CLKIN|EN|CE|CS|SDA|SCL)\d*$/i;
-const PIN_NAME_POWER = /^(VCC|VDD|VSS|VEE|VCAP|AVCC|DVCC|VBAT|VIN|VOUT|GND|AGND|PGND|DGND|V\+|V-)$/i;
-const PIN_NAME_NC = /^(NC|N\.?C\.?|DNC|RESERVED)$/i;
+// 引脚名正则。
+//
+// 【为什么允许尾部极性后缀】
+// 运放的标准命名是 IN1+ / IN1- / OUT1 / VCC+ / VCC-，极性符号在名字末尾。
+// 早期版本写成 `^(IN|VI|...)\d*$`，`$` 直接挡掉了尾部的 `+`/`-`，
+// 于是 TL072 的四个输入引脚全部落进 unknown —— 而运放恰恰是跨电压域
+// 最典型的受检器件（它有明确的 input_voltage_abs_max，却因方向判不出
+// 永远不成对检查）。这是漏报，不是保守。
+//
+// 同相/反相用 `_P`/`_N` 后缀的写法（IN_P、IN_N）也一并放行。
+// 允许的只是"名字主干 + 极性标记"，不引入任何语义猜测：
+// 主干必须仍精确落在白名单里，只是尾部允许 [+-] 或 _P/_N。
+const POLARITY_SUFFIX = '(?:[+-]|_?[PN])?';
+
+const PIN_NAME_DRIVER = new RegExp(
+  `^(?:OUT|VO|Q\\d*|DOUT|D\\d*|TX|CLKOUT|DRV)\\d*${POLARITY_SUFFIX}$`,
+  'i'
+);
+const PIN_NAME_RECEIVER = new RegExp(
+  `^(?:IN|VI|I\\d*|DIN|D\\d*|RX|CLKIN|EN|CE|CS|SDA|SCL)\\d*${POLARITY_SUFFIX}$`,
+  'i'
+);
+const PIN_NAME_POWER = new RegExp(
+  `^(?:VCC|VDD|VSS|VEE|VCAP|AVCC|DVCC|VBAT|VIN|VOUT|GND|AGND|PGND|DGND|V\\+|V-)${POLARITY_SUFFIX}$`,
+  'i'
+);
+const PIN_NAME_NC = /^(?:NC|N\.?C\.?|DNC|RESERVED)$/i;
 
 // ---------- 引脚功能识别 ----------
 // 优先级：手册参数（extracted） > 引脚名（verified） > 无法识别（unknown）。

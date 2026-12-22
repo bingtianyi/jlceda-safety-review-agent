@@ -179,7 +179,14 @@ async function fetchPdf(c) {
     schema: 'jlceda-datasheets/1',
     generatedBy: {
       provider,
-      vendor: (llm.REGISTRY[provider] || {}).vendor || provider,
+      // vendor 由实际模型族决定，不能直接取 REGISTRY[provider].vendor：
+      // 百炼同一端点托管多家模型，用 --provider qwen --model glm-5.4 时
+      // 直接取会把智谱的模型记成"通义千问"，横向评测的厂商维度就是假的。
+      vendor: llm.vendorForModel(
+        model || (llm.REGISTRY[provider] || {}).defaultModel,
+        (llm.REGISTRY[provider] || {}).baseURL,
+        (llm.REGISTRY[provider] || {}).vendor || provider
+      ),
       model: model || (llm.REGISTRY[provider] || {}).defaultModel || null,
       at: new Date().toISOString(),
       tool: 'scripts/extract_datasheets.js',
