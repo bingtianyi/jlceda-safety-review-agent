@@ -8,8 +8,10 @@
 
 面向首板投板前的电气安全审查环节。现有 ERC 只能检查语法与连接性错误，查不出需要跨器件知识才能发现的隐患；本项目把工程的实际连接关系与器件手册中的额定值、降额曲线、安全工作区数据做联合推理，输出可逐条核验的审查报告。
 
-**当前状态：进行中。** 已实现拓扑提取、评测骨架与第一类隐患（跨电压域直连）的完整闭环；
-其余隐患类别、修复补丁写回尚未实现；多模型横向评测框架已就绪、对比表待产出。详见「现有限制」与 `docs/devlog.md`。
+**当前状态：进行中。** 已实现拓扑提取、评测骨架、第一类隐患（跨电压域直连）的完整闭环，
+以及增量复核（只报告改动影响面）与手册缺失的异常路径；
+其余隐患类别、修复补丁写回尚未实现；多模型横向评测已产出四家对比表。
+详见「现有限制」与 `docs/devlog.md`。
 
 ## 核心设计：证据等级
 
@@ -70,11 +72,18 @@ node eval/selftest.js
 # 2. 引擎负向测试（15 条断言，验证分数会随规则破坏而下降）
 node eval/negtest.js
 
-# 3. 抽取校验器自检（27 条断言，覆盖放行与各类拦截）
+# 3. 抽取校验器自检（54 条断言，覆盖放行与各类拦截）
 node test/datasheet_extract.test.js
+
+# 3b. 增量审查与异常路径自检（17 条断言，重点是防漏报的负向验证）
+node test/incremental.test.js
 
 # 4. 审查一个案例
 node src/engine/review.js cases/case2-synthetic-cross-domain --out tmp/findings.json
+
+# 4b. 增量审查：只报告相对基线改动影响到的部分
+node src/engine/review.js cases/case3-incremental-missing-datasheet \
+  --baseline cases/case2-synthetic-cross-domain --out tmp/findings-inc.json
 
 # 5. 评测（findings + ground truth → 召回率/误报报告）
 node eval/report.js cases/case2-synthetic-cross-domain --findings tmp/findings.json --out tmp/report
@@ -144,12 +153,36 @@ EXE="/path/to/lceda-pro/lceda-pro.exe"
 
 | 案例 | 来源 | 用途 | 实测结果 |
 | --- | --- | --- | --- |
-| case1 | 官方示例工程_快速入门（波形变换电路） | 误报基线 | 0 结论 / 0 误报；16 个网络中无跨器件信号连接 |
+| case1 | 官方示例工程_快速入门（波形变换电路） | 误报基线 | 0 结论 / 0 误报；16 个网络中无跨器件信号连接。**GT 仍待人工确认** |
 | case2 | **合成拓扑**（`scripts/make_synthetic_case.js` 生成） | 召回基准 | 召回 100%、精确 100%、依据可核验 100% |
+| case3 | **合成拓扑**（`scripts/make_case3.js` 从 case2 派生） | 增量与异常 | 增量报告 2 条、升级 0 条；未改动的 `SIG_TO_3V3` 不出现在报告里；手册缺失的 U4 报依据不足 |
 
-**case2 是合成案例，不是真实工程**，器件型号 `SYN-*` 为虚构。它存在的唯一目的是验证规则逻辑 ——
+**case2 / case3 是合成案例，不是真实工程**，器件型号 `SYN-*` 为虚构。它们存在的唯一目的是验证规则逻辑 ——
 因为 case1 实测不存在跨电压域连接，只能测误报、测不了召回。
 真实隐患板需自行绘制，尚未完成（见「现有限制」）。
+
+### 增量复核：改一处，只看一处
+
+原理图改动是常态，全量重审会让真正要看的那一条被旧结论淹没。
+`--baseline` 给出基线案例后，引擎只报告本轮改动影响到的部分：
+
+```bash
+node src/engine/review.js cases/case3-incremental-missing-datasheet \
+  --baseline cases/case2-synthetic-cross-domain
+```
+
+影响面包含四类：网络引脚集合变化、器件增删改、手册参数变化、
+**电源轨电压变化**（最后一种最隐蔽 —— 信号网络一个引脚都没动，但供电轨电压变了，
+跨域结论就可能翻转）。
+
+**设计上的关键取舍：规则永远在完整拓扑上跑，影响面只用于分区。**
+这样影响面判错的后果是"多报几条"，而不是"漏报"——
+安全审查里漏报比冗余严重得多。在此之上还有一道保险：
+未受影响范围内的结论会与基线**逐条比对签名**，不一致就升级为 `escalated` 重新报出来。
+`test/incremental.test.js` 里人为清空影响面，验证新结论确实被升级、而未变化的结论不被误升级。
+
+`case3` 同时验证异常路径：U4 刻意不提供手册参数，引擎必须报「依据不足」并点名缺的是
+`U4.3 绝对最大输入电压`，不得用网络名、常见值或器件库推荐工作条件顶替。
 
 ### 负向测试为什么必要
 
@@ -174,8 +207,9 @@ src/engine/   审查引擎
   classify.js         器件分类（单一事实来源）
   rails.js            电源轨与电压域推断
   knowledge.js        器件知识库（区分 abs_max / recommended）
+  incremental.js      增量影响面计算与基线一致性校验
   rules/              隐患规则（当前 1 类）
-  review.js           主流程与 CLI
+  review.js           主流程与 CLI（全量 / 增量）
 src/datasheet/ 手册参数抽取
   vocabulary.js       受控参数词表（parameterClass 由词表固定）
   totext.js           PDF → 分页文本（保留页码供溯源）
@@ -186,7 +220,7 @@ eval/         评测器：匹配器 / 报告 / 自检 / 负向测试
 test/         抽取校验器自检与手册分页 fixture
 cases/        测试案例（topology.json + ground_truth.json + datasheets.json）
 datasheets/   手册参数格式说明
-scripts/      EDA 交互脚本 + 手册抽取 CLI + 合成案例生成
+scripts/      EDA 交互脚本 + 手册抽取 CLI + 合成案例生成（case2 / case3）
 docs/         API 地图、目标验收表、开发记录
 ```
 
@@ -215,7 +249,13 @@ docs/         API 地图、目标验收表、开发记录
   统计方向可判定的引脚数 —— 不按参数名计数，那样测的是"模型报了什么"
   而不是"规则能不能用上"。DeepSeek 快 3.4 倍且质量不逊；
   `input_voltage_abs_max=±15V` 只有 DeepSeek 与 Qwen 抽到。
-- **case2 是合成拓扑**，真实隐患板需自行绘制（不使用任何非公开资料）。
+- **case2 / case3 是合成拓扑**，真实隐患板需自行绘制（不使用任何非公开资料）。
+- **case1 的 ground truth 尚未经人工确认**（`review.status = pending_human_review`），
+  因此它的「0 误报」目前只能用于回归对比，不能当作正式误报率结论。
+  三个待确认疑点（U3 未使用通道悬空、电源轨电压无法从工程确定、C6/C8 额定 250V 属充裕）
+  已逐条查实并给出处理建议，见 `cases/case1-quickstart-baseline/ground_truth.json` 的 `openQuestions`。
+- **增量复核已实现**（`src/engine/incremental.js`），但只在合成案例上验证过：
+  真实工程的多处同时改动、跨图页改动尚未实测。
 - **修复补丁与 Dry-Run 写回未实现**，当前引擎只读、不写回工程。
 - `ONLINE` 模式下工程不落盘为 `.eprj3`，测试工程以导出的 `topology.json` 形式入库。
 - 词表精度待改进：`forward_current_abs_max` 同时涵盖 `IF`（DC 正向电流）与 `IO`（平均整流电流），

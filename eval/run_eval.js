@@ -106,13 +106,28 @@ for (const dir of caseDirs) {
   if (!skipEngine && fs.existsSync(path.join(dir, 'topology.json'))) {
     try {
       const { review } = require('../src/engine/review');
-      const result = review(dir);
+      // ground_truth.json 里声明了 incremental.baseline 就走增量模式。
+      // 基线路径相对案例目录解析，避免依赖调用者的 cwd。
+      const inc = gt.incremental && gt.incremental.baseline;
+      const baselineDir = inc ? path.resolve(dir, inc) : null;
+      if (baselineDir && !fs.existsSync(path.join(baselineDir, 'topology.json'))) {
+        throw new Error(`增量基线不存在: ${baselineDir}`);
+      }
+      const result = review(dir, baselineDir ? { baseline: baselineDir } : undefined);
       fs.writeFileSync(findingsPath, JSON.stringify(result, null, 2), 'utf8');
       engineRan = true;
       const c = result.counts;
       console.log(
         `  引擎: 结论 ${c.total}（confirmed ${c.confirmed} / 依据不足 ${c.insufficient}），已排除 ${c.cleared}`
       );
+      if (result.scope) {
+        const s = result.scope;
+        console.log(
+          `  模式: 增量（基线 ${s.baseline}）｜受影响网络 ${s.diff.affectedNets.join('/') || '无'}` +
+            `｜继承未受影响 ${s.counts.inheritedFindings} 条｜升级 ${s.counts.escalatedFindings} 条`
+        );
+        for (const w of s.warnings) console.log(`  ⚠ ${w}`);
+      }
     } catch (e) {
       console.error(`  引擎运行失败: ${e.message}`);
       exitCode = Math.max(exitCode, 1);

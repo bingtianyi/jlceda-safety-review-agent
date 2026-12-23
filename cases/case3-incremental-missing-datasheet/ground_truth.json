@@ -1,0 +1,63 @@
+{
+  "schema": "jlceda-ground-truth/1",
+  "caseId": "case3-incremental-missing-datasheet",
+  "role": "incremental-and-exception",
+  "title": "合成案例：增量与异常（case2 改动一处 + 手册缺失器件）",
+  "purpose": "验证两件事：① 相对基线只改一处时，引擎只报告受影响部分；② 遇到手册缺失的器件时明确报「依据不足」，既不漏报也不猜数。",
+  "source": {
+    "origin": "由 scripts/make_case3.js 从 case2-synthetic-cross-domain 派生",
+    "synthetic": true,
+    "note": "本案例不是真实工程。派生方式保证「相对 case2 只改一处」可核验：两个 topology.json 的差异完全由脚本决定，不含手工编辑。器件型号 SYN-* 为虚构。",
+    "derivedFrom": "case2-synthetic-cross-domain",
+    "change": "新增器件 U4（SYN-SENSOR-1V8-NODOC，1.8V 域），其输入引脚 U4.3 并入网络 SIG_TO_1V8；datasheets.json 中刻意不提供 U4 条目。"
+  },
+  "topology": "topology.json",
+  "datasheets": "datasheets.json",
+  "incremental": {
+    "baseline": "../case2-synthetic-cross-domain",
+    "rationale": "增量模式必须指定基线。基线与本案例共用同一套规则与同一份 case2 手册参数，唯一差异是拓扑改动。"
+  },
+  "review": {
+    "status": "approved",
+    "reviewedBy": "构造时即确定（合成案例，隐患由构造决定）",
+    "reviewedAt": "2026-12-23",
+    "warning": null
+  },
+  "hazards": [
+    {
+      "id": "H1",
+      "category": "cross_domain_direct_connect",
+      "severity": "high",
+      "components": ["U1", "U2"],
+      "pins": ["U1.3", "U2.3"],
+      "nets": ["SIG_TO_1V8"],
+      "description": "U1 工作在 3.3V 域，其输出引脚 U1.3 经网络 SIG_TO_1V8 直接驱动 U2.3；U2 工作在 1.8V 域，该引脚绝对最大输入电压为 1.98V（手册第 4 页 Absolute Maximum Ratings），3.3V 超出 67%。该隐患继承自 case2，但所在网络本轮被改动，因此仍属增量报告范围。"
+    }
+  ],
+  "expected": {
+    "hazardCount": 1,
+    "incremental": {
+      "affectedNets": ["1V8", "GND", "SIG_TO_1V8"],
+      "unaffectedNets": ["3V3", "SIG_TO_3V3"],
+      "mustNotReport": [
+        {
+          "net": "SIG_TO_3V3",
+          "reason": "该网络本轮未被改动，增量模式下不应出现在报告里。全量模式（去掉 --baseline）下它会作为 cleared 检查项出现 —— 两条路径的差异正是「只报告受影响部分」的验证点。"
+        }
+      ],
+      "escalatedExpected": 0,
+      "escalatedRationale": "影响面判定正确时不应有任何结论被升级。若出现 escalated，说明影响面判定遗漏，此时引擎会多报而不是漏报。"
+    },
+    "insufficient": [
+      {
+        "components": ["U1", "U4"],
+        "nets": ["SIG_TO_1V8"],
+        "pins": ["U1.3", "U4.3"],
+        "mustMention": "U4.3",
+        "reason": "U4 无手册参数，接收引脚的绝对最大输入电压取不到。引擎必须报「依据不足」并写明缺什么，不得用网络名、常见值或器件库推荐工作条件顶替。"
+      }
+    ],
+    "rationale": "U1.3→U2.3 是唯一可确证的隐患（3.3V > 1.98V）。U1.3→U4.3 是刻意构造的证据缺口：拓扑上确实跨域且直连，但缺手册参数，预期结论是依据不足而非 confirmed、也非静默放过。"
+  },
+  "openQuestions": []
+}

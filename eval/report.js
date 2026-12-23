@@ -56,6 +56,51 @@ function buildMarkdown(caseMeta, gtMeta, result, findingsMeta) {
     L.push('');
   }
 
+  // 增量模式：先说清本轮报的是哪一部分，否则下面的指标会被误读成全量结果
+  if (findingsMeta && findingsMeta.scope) {
+    const s = findingsMeta.scope;
+    const d = s.diff || {};
+    L.push('## 增量范围');
+    L.push('');
+    L.push(`- 基线：\`${s.baseline}\``);
+    L.push(`- 受影响网络：${(d.affectedNets || []).join(' / ') || '（无）'}`);
+    L.push(`- 受影响器件：${(d.affectedComponents || []).join(' / ') || '（无）'}`);
+    if ((d.changedNets || []).length) {
+      for (const n of d.changedNets) {
+        L.push(
+          `  - 网络 \`${n.name}\`：新增引脚 ${n.addedPins.join('/') || '无'}` +
+            `，移除引脚 ${n.removedPins.join('/') || '无'}`
+        );
+      }
+    }
+    if ((d.addedComponents || []).length) L.push(`- 新增器件：${d.addedComponents.join(' / ')}`);
+    if ((d.removedComponents || []).length) L.push(`- 移除器件：${d.removedComponents.join(' / ')}`);
+    if ((d.datasheetChanged || []).length) {
+      L.push(`- 手册参数变化：${d.datasheetChanged.join(' / ')}`);
+    }
+    if ((d.railChanges || []).length) {
+      for (const r of d.railChanges) {
+        L.push(`- 电源轨 \`${r.net}\` 变化：${r.baseVoltage} → ${r.nextVoltage}`);
+      }
+    }
+    L.push('');
+    L.push('| 分区 | 结论数 | 检查项数 |');
+    L.push('| --- | --- | --- |');
+    L.push(`| 受影响（本轮报告） | ${s.counts.affectedFindings} | ${s.counts.affectedChecks} |`);
+    L.push(`| 升级（影响面判定遗漏） | ${s.counts.escalatedFindings} | — |`);
+    L.push(`| 继承（未受影响，未报告） | ${s.counts.inheritedFindings} | ${s.counts.inheritedChecks} |`);
+    L.push(`| 全量跑同一拓扑的结论数 | ${s.counts.fullRunFindings} | — |`);
+    L.push('');
+    L.push(`> ${s.note}`);
+    L.push('');
+    if (s.warnings && s.warnings.length) {
+      L.push('**影响面告警**：');
+      L.push('');
+      for (const w of s.warnings) L.push(`- ${w}`);
+      L.push('');
+    }
+  }
+
   L.push('## 核心指标');
   L.push('');
   L.push('| 指标 | 值 | 说明 |');
@@ -166,6 +211,62 @@ function buildMarkdown(caseMeta, gtMeta, result, findingsMeta) {
     L.push('');
   }
 
+  // ---------- ground truth 里写明的预期，逐条核对 ----------
+  // 增量与异常案例的验证点不在召回率上（GT 只有一条），而在「该不报的没报」
+  // 与「该说依据不足的说了」。这类预期必须显式核对，否则报告里看不出它被验证过。
+  const exp = gtMeta.expected || {};
+  if (findingsMeta && (exp.incremental || exp.insufficient)) {
+    const repFindings = findingsMeta.findings || [];
+    const repChecks = findingsMeta.checks || [];
+    L.push('## 预期核对');
+    L.push('');
+    L.push('| 预期 | 实际 | 结论 |');
+    L.push('| --- | --- | --- |');
+
+    const inc = exp.incremental || {};
+    for (const m of inc.mustNotReport || []) {
+      const hit =
+        repFindings.some((f) => (f.nets || []).includes(m.net)) ||
+        repChecks.some((c) => c.net === m.net);
+      L.push(
+        `| 网络 \`${m.net}\` 不应出现在本轮报告 | ${hit ? '出现了' : '未出现'} | ` +
+          `${hit ? '❌ 不符' : '✅ 符合'} |`
+      );
+    }
+    if (inc.escalatedExpected !== undefined && findingsMeta.scope) {
+      const actual = findingsMeta.scope.counts.escalatedFindings;
+      L.push(
+        `| 升级条数应为 ${inc.escalatedExpected} | ${actual} | ` +
+          `${actual === inc.escalatedExpected ? '✅ 符合' : '❌ 不符'} |`
+      );
+    }
+
+    for (const e of exp.insufficient || []) {
+      const cands = repFindings.filter(
+        (f) =>
+          f.status !== 'confirmed' &&
+          (e.components || []).every((c) => (f.components || []).includes(c)) &&
+          (e.nets || []).every((n) => (f.nets || []).includes(n))
+      );
+      const mentioned = cands.some(
+        (f) =>
+          (f.missing || []).join(' ').includes(e.mustMention) ||
+          String(f.rationale || '').includes(e.mustMention)
+      );
+      const ok = cands.length > 0 && mentioned;
+      const actual = !cands.length
+        ? '未报出'
+        : mentioned
+        ? `报出 ${cands.length} 条并点名 ${e.mustMention}`
+        : `报出 ${cands.length} 条但未点名缺失项`;
+      L.push(
+        `| ${(e.components || []).join('→')} 应报依据不足并点名 ${e.mustMention} | ${actual} | ` +
+          `${ok ? '✅ 符合' : '❌ 不符'} |`
+      );
+    }
+    L.push('');
+  }
+
   if (gtMeta.openQuestions && gtMeta.openQuestions.length) {
     L.push('## 待人工确认的问题');
     L.push('');
@@ -219,7 +320,15 @@ function main() {
     }
     const raw = JSON.parse(fs.readFileSync(findingsPath, 'utf8'));
     findings = raw;
-    findingsMeta = { model: raw.model, version: raw.version, generatedAt: raw.generatedAt };
+    findingsMeta = {
+      model: raw.model,
+      version: raw.version,
+      generatedAt: raw.generatedAt,
+      scope: raw.scope || null,
+      inherited: raw.inherited || null,
+      findings: raw.findings || [],
+      checks: raw.checks || [],
+    };
   }
 
   const result = evaluate(gtMeta, findings);

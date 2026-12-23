@@ -5,6 +5,7 @@
 //
 // 用法：
 //   node src/engine/review.js <caseDir> [--out <findings.json>] [--rules <a,b>]
+//   node src/engine/review.js <caseDir> --baseline <baseCaseDir> [--out <findings.json>]
 //
 // 输入（caseDir 下）：
 //   topology.json     必需，由 scripts/extract_topology.js 从嘉立创EDA 导出
@@ -17,6 +18,8 @@
 //   2. 所有结论必须带证据链；证据不足时输出 insufficient_evidence，不猜。
 //   3. findings 里只有 confirmed 与 insufficient_evidence 两类；
 //      cleared（已排除）只记入 coverage 与 checks，不污染评测。
+//   4. 增量模式（--baseline）只改变「报告哪些」，不改变「规则怎么判」——
+//      规则永远在完整拓扑上跑，影响面只用于分区，判错只会多报不会漏报。
 
 const fs = require('fs');
 const path = require('path');
@@ -24,14 +27,14 @@ const path = require('path');
 const { inferPowerRails, buildPinRailIndex } = require('./rails');
 const { buildKnowledgeBase } = require('./knowledge');
 const { checkCrossDomain } = require('./rules/cross_domain');
+const { diffTopology, partition, readDatasheetComponents } = require('./incremental');
 
 // 已实现的规则。增删规则改这里。
 const RULES = {
   cross_domain_direct_connect: checkCrossDomain,
 };
 
-function review(caseDir, opts) {
-  const o = opts || {};
+function loadTopology(caseDir) {
   const topoPath = path.join(caseDir, 'topology.json');
   if (!fs.existsSync(topoPath)) {
     throw new Error(`找不到 ${topoPath}`);
@@ -40,9 +43,19 @@ function review(caseDir, opts) {
   if (topology.schema !== 'jlceda-topology/1') {
     throw new Error(`未知的 topology schema: ${topology.schema}`);
   }
+  return topology;
+}
 
+function datasheetFilesOf(caseDir) {
   const dsPath = path.join(caseDir, 'datasheets.json');
-  const dsFiles = fs.existsSync(dsPath) ? [dsPath] : [];
+  return fs.existsSync(dsPath) ? [dsPath] : [];
+}
+
+// 全量审查：跑全部（或指定）规则，不做任何范围裁剪。
+function runRules(caseDir, opts) {
+  const o = opts || {};
+  const topology = loadTopology(caseDir);
+  const dsFiles = datasheetFilesOf(caseDir);
 
   const knowledge = buildKnowledgeBase(topology, dsFiles);
   const rails = inferPowerRails(topology, knowledge);
@@ -104,24 +117,120 @@ function review(caseDir, opts) {
     coverage,
     checks,
     findings,
+    // 增量模式要拿两侧的轨做比对，这里把原始轨一并带出去（不进报告正文）
+    _rails: rails,
+    _topology: topology,
   };
+}
+
+// 增量审查：next 相对 baseline 改了什么，就只报受影响的那部分。
+//
+// 关键点：规则仍在 next 的完整拓扑上跑（全量结论是对的），
+// 影响面只决定「哪些进 findings、哪些归入继承」。
+// 继承部分还要与基线逐条比对签名，不一致就升级为 escalated 重新报出来。
+function reviewIncremental(caseDir, baseDir, opts) {
+  const o = opts || {};
+  const base = runRules(baseDir, o);
+  const next = runRules(caseDir, o);
+
+  const diff = diffTopology(base._topology, next._topology, {
+    baseRails: base._rails,
+    nextRails: next._rails,
+    baseDatasheets: readDatasheetComponents(baseDir),
+    nextDatasheets: readDatasheetComponents(caseDir),
+  });
+
+  const part = partition(base, next, diff);
+
+  const reported = [
+    ...part.affected.map((f) => ({ ...f, scope: 'affected' })),
+    ...part.escalated,
+  ];
+  reported.forEach((f, i) => {
+    f.id = `F${i + 1}`;
+  });
+
+  const confirmed = reported.filter((f) => f.status === 'confirmed');
+  const insufficient = reported.filter((f) => f.status !== 'confirmed');
+
+  return {
+    schema: 'jlceda-findings/1',
+    model: o.model || 'rule-engine',
+    version: o.version || '0.1.0',
+    generatedAt: new Date().toISOString(),
+    case: path.basename(caseDir),
+    engine: next.engine,
+    counts: {
+      total: reported.length,
+      confirmed: confirmed.length,
+      insufficient: insufficient.length,
+      cleared: part.affectedChecks.length,
+    },
+    coverage: next.coverage,
+    scope: {
+      mode: 'incremental',
+      baseline: path.basename(baseDir),
+      diff,
+      counts: {
+        affectedFindings: part.affected.length,
+        escalatedFindings: part.escalated.length,
+        inheritedFindings: part.unaffected.length,
+        affectedChecks: part.affectedChecks.length,
+        inheritedChecks: part.unaffectedChecks.length,
+        fullRunFindings: (next.findings || []).length,
+      },
+      warnings: part.warnings,
+      note:
+        '规则在完整拓扑上运行，影响面只用于分区；继承部分已与基线逐条比对签名，' +
+        '不一致的结论会升级为 escalated 重新报告，因此影响面判错只会多报、不会漏报。',
+    },
+    inherited: {
+      findings: part.unaffected.length,
+      checks: part.unaffectedChecks.length,
+      // 继承范围要同时覆盖结论与检查项 —— cleared 的网络（如未改动的同域连接）
+      // 不会出现在 findings 里，只记在 checks 里，漏掉它们会让"继承了什么"说不清。
+      nets: [
+        ...new Set([
+          ...part.unaffected.flatMap((f) => f.nets || []),
+          ...part.unaffectedChecks.map((c) => c.net).filter(Boolean),
+        ]),
+      ].sort(),
+      note: '未受影响，未纳入本轮报告；如需全量结论请去掉 --baseline 重跑。',
+    },
+    checks: part.affectedChecks,
+    findings: reported,
+  };
+}
+
+function review(caseDir, opts) {
+  const o = opts || {};
+  if (o.baseline) return reviewIncremental(caseDir, o.baseline, o);
+  const r = runRules(caseDir, o);
+  delete r._rails;
+  delete r._topology;
+  return r;
 }
 
 function main() {
   const args = process.argv.slice(2);
   if (!args.length) {
-    console.error('用法: node src/engine/review.js <caseDir> [--out <findings.json>] [--rules <a,b>]');
+    console.error(
+      '用法: node src/engine/review.js <caseDir> [--out <findings.json>] [--rules <a,b>]\n' +
+        '      node src/engine/review.js <caseDir> --baseline <baseCaseDir> [--out <findings.json>]'
+    );
     process.exit(2);
   }
   const caseDir = args[0];
   const oIdx = args.indexOf('--out');
   const rIdx = args.indexOf('--rules');
+  const bIdx = args.indexOf('--baseline');
   const outPath = oIdx >= 0 ? args[oIdx + 1] : null;
   const rules = rIdx >= 0 ? args[rIdx + 1] : null;
+  const baseline = bIdx >= 0 ? args[bIdx + 1] : null;
 
   let result;
   try {
-    result = review(caseDir, { rules });
+    result = review(caseDir, { rules, baseline });
   } catch (e) {
     console.error(`审查失败: ${e.message}`);
     process.exit(2);
@@ -135,10 +244,23 @@ function main() {
   const c = result.counts;
   console.log(`案例: ${result.case}`);
   console.log(`规则: ${result.engine.rules.join(', ')}`);
-  console.log(
-    `结论 ${c.total} 条（confirmed ${c.confirmed} / 依据不足 ${c.insufficient}），` +
-      `已排除 ${c.cleared} 项`
-  );
+  if (result.scope) {
+    const s = result.scope;
+    console.log(`模式: 增量（基线 ${s.baseline}）`);
+    console.log(
+      `受影响网络: ${s.diff.affectedNets.join(' / ') || '（无）'}；` +
+        `受影响器件: ${s.diff.affectedComponents.join(' / ') || '（无）'}`
+    );
+    console.log(
+      `本轮报告 ${c.total} 条（受影响 ${s.counts.affectedFindings} / 升级 ${s.counts.escalatedFindings}），` +
+        `继承未受影响 ${s.counts.inheritedFindings} 条`
+    );
+  } else {
+    console.log(
+      `结论 ${c.total} 条（confirmed ${c.confirmed} / 依据不足 ${c.insufficient}），` +
+        `已排除 ${c.cleared} 项`
+    );
+  }
   console.log('');
 
   if (result.engine.powerRails.length) {
@@ -154,7 +276,8 @@ function main() {
 
   for (const f of result.findings) {
     const tag = f.status === 'confirmed' ? '确认  ' : '依据不足';
-    console.log(`[${tag}] ${f.id} ${f.category}  ${(f.components || []).join('→')}`);
+    const scopeTag = f.scope === 'escalated' ? ' [升级]' : '';
+    console.log(`[${tag}] ${f.id} ${f.category}  ${(f.components || []).join('→')}${scopeTag}`);
     console.log(`           ${f.rationale}`);
     if (f.missing && f.missing.length) console.log(`           缺失: ${f.missing.join('；')}`);
     console.log('');
@@ -165,6 +288,12 @@ function main() {
     for (const ck of result.checks) {
       console.log(`  ${ck.net.padEnd(14)} ${ck.reason}`);
     }
+    console.log('');
+  }
+
+  if (result.scope && result.scope.warnings.length) {
+    console.log('影响面告警:');
+    for (const w of result.scope.warnings) console.log(`  ${w}`);
     console.log('');
   }
 
@@ -180,4 +309,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { review, RULES };
+module.exports = { review, reviewIncremental, runRules, RULES };
