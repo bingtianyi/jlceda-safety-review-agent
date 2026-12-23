@@ -61,8 +61,10 @@
 | --- | --- | --- |
 | 场景与痛点说明 | 已完成 | README「目标用户与场景」 |
 | 跨手册联合推理（第 1 类：跨电压域直连） | 已完成 | `src/engine/rules/cross_domain.js`；case2 召回 100% |
-| 其余四类隐患（时序 / DC-Bias / SOA / 热降额 / 端接） | 未开始 | `eval/taxonomy.js` 已定义，规则未实现 |
-| 结论可逐条核验 | 已完成 | case2 依据可核验率 100%；`eval/selftest.js` 23 条断言；工具层 `trace_finding` 给出每条证据的核验步骤 |
+| 纯拓扑推理（第 2 类：去耦不足） | 已完成 | `src/engine/rules/decoupling.js`；case4 召回 100%；只判「一颗对地电容都没有」 |
+| 纯拓扑推理（第 3 类：缺端接） | 已完成 | `src/engine/rules/termination.js`；case4 召回 100%；链路出板时报依据不足而非 confirmed |
+| 其余四类隐患（时序 / DC-Bias / SOA / 热降额） | 未开始 | `eval/taxonomy.js` 已定义，规则未实现；均需更多真实手册参数 |
+| 结论可逐条核验 | 已完成 | case2 / case4 依据可核验率 100%；`eval/selftest.js` 23 条断言；工具层 `trace_finding` 给出每条证据的核验步骤 |
 | 工程拓扑提取 | 已完成 | `scripts/extract_topology.js`，case1 实测 33 器件 / 82 引脚 |
 | 手册参数抽取 | 部分完成 | 3 个器件 × 4 家模型实测；覆盖面不足以给出统计结论 |
 | 增量复核（case3） | 已完成 | `src/engine/incremental.js`；`test/incremental.test.js` 17 条断言 |
@@ -72,7 +74,9 @@
 | 网表与 BOM 交叉校验 | 未开始 | 仅有导出脚本，无校验模块 |
 | 对外暴露为 Agent Skill 与工具集 | 部分完成 | `skill/SKILL.md` + `skill/tools.json` + `src/agent/`；8 个工具、49 条断言；**尚未在真实 Agent 宿主里端到端挂载** |
 | 演示视频 | 未开始 | — |
-| case1 误报基线 | 已完成 | GT 已人工确认（0 隐患）；引擎 0 结论 / 0 误报，`--strict` 通过 |
-| case2 召回基准 | 已完成 | 合成案例，召回 100% |
+| case1 误报基线 | 已完成 | GT 已人工确认（0 隐患）；引擎 0 结论 / 0 误报，`--strict` 通过；新增两条规则后仍为 0 |
+| case2 召回基准 | 已完成 | 合成案例，召回 100%（2026-12-23 补了两颗对地电容，原因见 devlog） |
+| case4 纯拓扑规则召回基准 | 已完成 | 合成案例，GT 2 条、召回 100%、零误报；CAN 链路出板那条按预期报依据不足 |
+| 规则负向验证 | 已完成 | `eval/negtest.js` 29 条断言，覆盖跨电压域与两条纯拓扑规则各自的失效方式 |
 | 至少 3 家厂商模型实测 | 已完成 | DeepSeek / 通义千问 / Kimi / GLM |
 | README 安装步骤与运行命令 | 已完成 | 可按文档从零复现 |

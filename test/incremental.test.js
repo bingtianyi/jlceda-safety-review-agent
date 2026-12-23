@@ -147,8 +147,15 @@ test('增量报告只含受影响网络的结论', () => {
 test('未受影响网络的检查项不进报告（SIG_TO_3V3 的 cleared 必须被继承）', () => {
   const r = review(CASE3, { baseline: CASE2 });
   assert.ok(!r.checks.some((c) => c.net === 'SIG_TO_3V3'), '未受影响网络的检查项不该出现');
-  assert.strictEqual(r.scope.counts.inheritedChecks, 1, '它应被记入继承统计');
+  // 继承的检查项现在有两条：跨电压域在 SIG_TO_3V3 上的 cleared，
+  // 以及去耦规则在未改动的 3V3 轨上的 cleared。
+  // 这条断言原本写死 1 —— 那是在只有一条规则、且 case2 还没有去耦电容的时候。
+  // 改成按内容核对而不是按条数，避免下次加规则又假失败。
+  assert.strictEqual(r.scope.counts.inheritedChecks, 2);
   assert.ok(r.inherited.nets.includes('SIG_TO_3V3'));
+  assert.ok(r.inherited.nets.includes('3V3'), '未改动的 3V3 轨上的去耦检查项也该被继承');
+  // 受影响的 1V8 轨必须进本轮报告，而不是被继承
+  assert.ok(r.checks.some((c) => c.net === '1V8'), '1V8 轨本轮有改动，它的检查项必须进报告');
 });
 
 test('增量结论数与全量一致 —— 增量不制造也不丢失结论', () => {
@@ -341,10 +348,28 @@ test('引脚改名导致方向判不出时，增量必须报出来而不是继�
   const inc = review(next, { baseline: base });
   const full = review(next);
   const sig = (f) => [f.category, f.status, (f.components || []).join('/')].join('|');
-  assert.deepStrictEqual(inc.findings.map(sig).sort(), full.findings.map(sig).sort());
+
+  // 【为什么只比跨电压域这一类】
+  // 这条断言原本写的是「增量结论 == 全量结论」，那在只有一条规则时恰好成立，
+  // 因为所有结论都落在受影响范围内。加了去耦规则之后，miniTopo 的 3V3/1V8 轨上
+  // 会各多一条去耦缺失结论 —— 它们**未受影响且与基线一字不差**，按设计就该被继承、
+  // 不进本轮报告。拿它们去比"增量与全量是否一致"，比的是错的东西。
+  // 真正要守的是：方向判不出之后，不得还有 confirmed 的跨域结论。
+  const onlyCross = (list) =>
+    list.filter((f) => f.category === 'cross_domain_direct_connect').map(sig).sort();
+  assert.deepStrictEqual(onlyCross(inc.findings), onlyCross(full.findings));
   assert.ok(
-    !inc.findings.some((f) => f.status === 'confirmed'),
+    !inc.findings.some(
+      (f) => f.category === 'cross_domain_direct_connect' && f.status === 'confirmed'
+    ),
     '方向已判不出，却仍继承着 confirmed 结论'
+  );
+
+  // 反过来确认继承是安全的：未受影响的去耦结论确实被继承了，没被升级成 escalated
+  assert.strictEqual(inc.scope.counts.escalatedFindings, 0);
+  assert.ok(
+    inc.scope.counts.inheritedFindings >= 1,
+    '与基线一致的未受影响结论应被继承，而不是被升级'
   );
 });
 

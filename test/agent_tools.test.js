@@ -302,24 +302,38 @@ test('工具层：不存在的案例报 not_found', async () => {
 
 // ============ D. 只读工具正确性 ============
 
-test('list_cases：三个案例，GT 全部已确认，case3 带增量基线', async () => {
+test('list_cases：四个案例，GT 全部已确认，case3 带增量基线', async () => {
   const d = await ok('list_cases', {});
-  assert.strictEqual(d.cases.length, 3);
+  assert.strictEqual(d.cases.length, 4);
   for (const c of d.cases) {
     assert.ok(c.groundTruth && c.groundTruth.approved === true, `${c.caseId} 的 GT 应为 approved`);
   }
   const c3 = d.cases.find((c) => c.caseId.startsWith('case3'));
   assert.strictEqual(c3.groundTruth.incrementalBaseline, '../case2-synthetic-cross-domain');
   assert.strictEqual(c3.hasDatasheets, true);
+  // case4 是两条纯拓扑规则的召回基准，必须也在列表里 —— 否则评审看不到它
+  const c4 = d.cases.find((c) => c.caseId.startsWith('case4'));
+  assert.ok(c4, 'case4 应出现在案例列表里');
+  assert.strictEqual(c4.hasDatasheets, true);
 });
 
-test('describe_rules：8 类，只有 1 类已实现', async () => {
+test('describe_rules：8 类，3 类已实现，且已实现的都是不读手册的两类加跨电压域', async () => {
   const d = await ok('describe_rules', {});
   assert.strictEqual(d.summary.total, 8);
-  assert.strictEqual(d.summary.implemented, 1);
-  assert.deepStrictEqual(d.implementedRules, ['cross_domain_direct_connect']);
+  assert.strictEqual(d.summary.implemented, 3);
+  assert.deepStrictEqual(d.implementedRules, [
+    'cross_domain_direct_connect',
+    'decoupling_insufficient',
+    'missing_termination',
+  ]);
   assert.ok(d.summary.notImplemented.includes('mos_soa_exceeded'));
   assert.ok(d.categories.every((c) => typeof c.needsDatasheet === 'boolean'));
+  // 纯拓扑规则必须标 needsDatasheet: false —— taxonomy 与实现不一致会让评审误判能力边界
+  const byCat = Object.fromEntries(d.categories.map((c) => [c.category, c]));
+  assert.strictEqual(byCat.decoupling_insufficient.needsDatasheet, false);
+  assert.strictEqual(byCat.missing_termination.needsDatasheet, false);
+  assert.strictEqual(byCat.decoupling_insufficient.implemented, true);
+  assert.strictEqual(byCat.missing_termination.implemented, true);
 });
 
 test('inspect_topology：summary 与 topology.json 的 stats 一致', async () => {

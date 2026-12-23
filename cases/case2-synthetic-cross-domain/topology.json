@@ -1,6 +1,6 @@
 {
   "schema": "jlceda-topology/1",
-  "extractedAt": "2026-12-17T12:29:48.881Z",
+  "extractedAt": "2026-12-23T03:26:32.675Z",
   "editorVersion": "synthetic-generator",
   "project": {
     "uuid": "synthetic-case2",
@@ -8,9 +8,9 @@
     "pageUuids": []
   },
   "stats": {
-    "componentCount": 3,
-    "pinCount": 10,
-    "connectedPinCount": 10,
+    "componentCount": 5,
+    "pinCount": 14,
+    "connectedPinCount": 14,
     "floatingPinCount": 0,
     "netCount": 5,
     "componentsWithDatasheet": 0,
@@ -63,12 +63,42 @@
         "DeviceName": "SYN-LOGIC-3V3",
         "Description": "合成器件：3.3V 域逻辑器件（仅用于规则验证，非真实型号）"
       }
+    },
+    {
+      "uniqueId": "syn_c1",
+      "designator": "C1",
+      "deviceName": "SYN-CAP-100N",
+      "manufacturer": "SYNTHETIC",
+      "manufacturerPart": "SYN-CAP-100N",
+      "supplierPart": null,
+      "datasheet": null,
+      "pinCount": 2,
+      "props": {
+        "Designator": "C1",
+        "DeviceName": "SYN-CAP-100N",
+        "Description": "合成器件：3V3 轨对地去耦电容（仅用于规则验证，非真实型号）"
+      }
+    },
+    {
+      "uniqueId": "syn_c2",
+      "designator": "C2",
+      "deviceName": "SYN-CAP-100N",
+      "manufacturer": "SYNTHETIC",
+      "manufacturerPart": "SYN-CAP-100N",
+      "supplierPart": null,
+      "datasheet": null,
+      "pinCount": 2,
+      "props": {
+        "Designator": "C2",
+        "DeviceName": "SYN-CAP-100N",
+        "Description": "合成器件：1V8 轨对地去耦电容（仅用于规则验证，非真实型号）"
+      }
     }
   ],
   "nets": [
     {
       "name": "3V3",
-      "pinCount": 2,
+      "pinCount": 3,
       "pins": [
         {
           "designator": "U1",
@@ -79,12 +109,17 @@
           "designator": "U3",
           "pinNumber": "1",
           "pinName": "VDD"
+        },
+        {
+          "designator": "C1",
+          "pinNumber": "1",
+          "pinName": "1"
         }
       ]
     },
     {
       "name": "GND",
-      "pinCount": 3,
+      "pinCount": 5,
       "pins": [
         {
           "designator": "U1",
@@ -100,6 +135,16 @@
           "designator": "U3",
           "pinNumber": "2",
           "pinName": "GND"
+        },
+        {
+          "designator": "C1",
+          "pinNumber": "2",
+          "pinName": "2"
+        },
+        {
+          "designator": "C2",
+          "pinNumber": "2",
+          "pinName": "2"
         }
       ]
     },
@@ -137,12 +182,17 @@
     },
     {
       "name": "1V8",
-      "pinCount": 1,
+      "pinCount": 2,
       "pins": [
         {
           "designator": "U2",
           "pinNumber": "1",
           "pinName": "VDD"
+        },
+        {
+          "designator": "C2",
+          "pinNumber": "1",
+          "pinName": "1"
         }
       ]
     }
@@ -216,6 +266,34 @@
       "pinNumber": "3",
       "pinName": "IN",
       "net": "SIG_TO_3V3",
+      "pinClass": null
+    },
+    {
+      "designator": "C1",
+      "pinNumber": "1",
+      "pinName": "1",
+      "net": "3V3",
+      "pinClass": null
+    },
+    {
+      "designator": "C1",
+      "pinNumber": "2",
+      "pinName": "2",
+      "net": "GND",
+      "pinClass": null
+    },
+    {
+      "designator": "C2",
+      "pinNumber": "1",
+      "pinName": "1",
+      "net": "1V8",
+      "pinClass": null
+    },
+    {
+      "designator": "C2",
+      "pinNumber": "2",
+      "pinName": "2",
+      "net": "GND",
       "pinClass": null
     }
   ]

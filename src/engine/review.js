@@ -27,11 +27,17 @@ const path = require('path');
 const { inferPowerRails, buildPinRailIndex } = require('./rails');
 const { buildKnowledgeBase } = require('./knowledge');
 const { checkCrossDomain } = require('./rules/cross_domain');
+const { checkDecoupling } = require('./rules/decoupling');
+const { checkTermination } = require('./rules/termination');
 const { diffTopology, partition, readDatasheetComponents } = require('./incremental');
 
 // 已实现的规则。增删规则改这里。
+//
+// 顺序只影响输出里的 findings 编号，不影响判定 —— 规则之间互不读对方的结论。
 const RULES = {
   cross_domain_direct_connect: checkCrossDomain,
+  decoupling_insufficient: checkDecoupling,
+  missing_termination: checkTermination,
 };
 
 function loadTopology(caseDir) {

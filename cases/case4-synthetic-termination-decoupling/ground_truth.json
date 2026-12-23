@@ -1,0 +1,89 @@
+{
+  "schema": "jlceda-ground-truth/1",
+  "caseId": "case4-synthetic-termination-decoupling",
+  "role": "recall-benchmark",
+  "title": "合成案例：缺端接与去耦不足（规则验证用）",
+  "purpose": "验证两条纯拓扑规则能在 ground truth 完全已知的前提下抓到隐患，并且不对\"端接可能在板外\"的情形误报 confirmed。",
+  "source": {
+    "origin": "由 scripts/make_case4.js 生成的合成拓扑",
+    "synthetic": true,
+    "note": "本案例不是真实工程，不对应任何真实产品或设计缺陷。器件型号 SYN-* 为虚构。构造它的唯一目的是验证规则逻辑正确。"
+  },
+  "topology": "topology.json",
+  "datasheets": "datasheets.json",
+  "review": {
+    "status": "approved",
+    "reviewedBy": "构造时即确定（合成案例，隐患由构造决定）",
+    "reviewedAt": "2026-12-23",
+    "warning": null
+  },
+  "hazards": [
+    {
+      "id": "H1",
+      "category": "missing_termination",
+      "severity": "medium",
+      "components": [
+        "U1",
+        "U2"
+      ],
+      "pins": [
+        "U1.3",
+        "U1.4",
+        "U2.3",
+        "U2.4"
+      ],
+      "nets": [
+        "LVDS_0P",
+        "LVDS_0N"
+      ],
+      "description": "LVDS 差分对连接 U1（发送）与 U2（接收），链路上没有任何端接电阻；该链路完全在板内、不含连接器引脚，端接只能由本板提供，因此判定为缺端接。"
+    },
+    {
+      "id": "H2",
+      "category": "decoupling_insufficient",
+      "severity": "medium",
+      "components": [
+        "U1",
+        "U2",
+        "U4"
+      ],
+      "pins": [
+        "U1.1",
+        "U2.1",
+        "U4.1"
+      ],
+      "nets": [
+        "3V3"
+      ],
+      "description": "3V3 电源轨上挂了 U1 / U2 / U4 三颗 IC 的电源引脚，但该轨上一颗电容都没有，不存在任何对地去耦电容。"
+    }
+  ],
+  "expected": {
+    "hazardCount": 2,
+    "clearedChecks": [
+      {
+        "net": "1V8",
+        "devices": [
+          "U3"
+        ],
+        "reason": "1V8 轨有 C1 对地，规则应判为已排除 —— 用于验证「有电容时不误报」。"
+      }
+    ],
+    "insufficient": [
+      {
+        "components": [
+          "J1",
+          "U4"
+        ],
+        "nets": [
+          "CAN_H",
+          "CAN_L"
+        ],
+        "mustMention": "对端设备或线缆",
+        "reason": "CAN 差分对确实一颗端接电阻都没有，但链路上有连接器 J1，端接可能由对端设备或线缆提供。引擎必须报依据不足并写明缺的是什么，不得输出 confirmed —— 否则所有 CAN/RS485 中间节点都会被误报，而误报会让人不再相信报告。"
+      }
+    ],
+    "rationale": "合成案例的 ground truth 由构造方式直接决定：LVDS 对在板内且无端接 → 必报；3V3 轨无任何电容 → 必报；1V8 轨有电容 → 必不报；CAN 对出板 → 必不报 confirmed。"
+  },
+  "openQuestions": []
+}

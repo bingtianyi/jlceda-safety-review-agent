@@ -109,7 +109,9 @@
             "items": {
               "type": "string",
               "enum": [
-                "cross_domain_direct_connect"
+                "cross_domain_direct_connect",
+                "decoupling_insufficient",
+                "missing_termination"
               ]
             },
             "description": "只跑这些规则；不给则跑全部已实现规则"
