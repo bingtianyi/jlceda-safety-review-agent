@@ -713,3 +713,82 @@ case3 的「预期核对」三项全过：未改动的 `SIG_TO_3V3` 不出现在
 
   至此三个案例的 GT 全部 approved，`node eval/run_eval.js --strict` 通过，
   case1 的「0 结论 / 0 误报」可作为正式误报基线。
+
+## 2026-12-23（Agent Skill 与工具集）
+
+### 做了什么
+
+补上验收表第 3 节原本空着的一条：**对外暴露为 Agent Skill 与工具集，模型不直接拼 CLI 参数**。
+
+- `skill/SKILL.md`：给模型看的操作规范 —— 能力边界、五条硬约束、推荐工作流、汇报规范。
+- `skill/tools.json`：工具清单，条目形状与 MCP `tools/list` 一致。
+- `src/agent/tools.js`：8 个工具 + 调度入口 + 清单生成。
+- `src/agent/schema.js`：JSON Schema 最小子集校验器（零依赖，评审 clone 即可跑）。
+- `src/agent/sandbox.js`：路径沙箱。
+
+8 个工具：`list_cases` / `describe_rules` / `inspect_topology` / `review_board` /
+`trace_finding` / `evaluate_case` / `export_topology` / `extract_datasheets`。
+其中只有 3 个会写文件，且都需要显式开关。
+
+### 关键设计取舍
+
+**1. 没有通用命令执行工具。** 这是本层存在的理由。嘉立创的 `invoke --code-file` 一旦允许模型
+指定脚本路径，就等于允许它在宿主客户端里执行任意代码；因此脚本路径写死在代码里，
+模型只能给结构化参数。子进程一律 `execFile`，不启用 shell。
+
+**2. 未声明的参数拒绝，而不是忽略。** 所有 schema 都是 `additionalProperties: false`。
+忽略未知参数比拒绝更危险：模型会以为 `shell: true` 生效了，实际没有，
+而它后续的推理建立在一个不存在的事实上。
+
+**3. 路径沙箱是「不读仓库外」的可执行形式。** 本项目的前提是独立参赛、不得读取其他项目文件与
+学校涉密资源。靠提示词自觉约束不住，必须由代码强制：越界、`.git`、符号链接逃逸全部拒绝。
+符号链接这条容易被漏 —— 目标文件尚待创建时 `realpath` 会失败，
+所以实现是「向上找到第一个存在的祖先取真实路径，再把剩余片段拼回去」。
+
+**4. 不暴露写回工程的入口。** 修复补丁与 Dry-Run 尚未实现，与其暴露一个没验证过的写回能力，
+不如先不给。工具层只暴露已验证的能力。
+
+**5. 清单不含时间戳。** 这样 `skill/tools.json` 可以被测试逐字节比对，防止与代码漂移 ——
+手改清单是这类文件最常见的失效方式。
+
+**6. 输出脱敏。** 任何 `*_API_KEY` / `*_TOKEN` 的环境变量值都不进工具输出；
+子进程 stdout/stderr 与异常信息都过一遍。密钥只从环境变量读，本层不新增任何存放位置。
+
+**7. `trace_finding` 把证据翻译成「怎么核验」。** 证据等级模型已保证结论不建立在推测上，
+但工具层还要保证模型能把核验方法讲给人听。依据不足的结论返回的 `verdict` 明确写着
+「不得当作已确认的隐患」。
+
+### 两条测试失败
+
+第一版 48 条里有 2 条失败：
+
+- **`/^(run|exec|shell|bash|cmd|eval)/i` 误伤 `evaluate_case`。** 这是测试前提写错了：
+  它想拦的是「整名就是通用执行入口」的工具，而 `evaluate_case` 是领域工具。
+  改成要求 `exec`/`eval` 后面紧跟下划线或结束。同时补了一条更有意义的静态断言：
+  `tools.js` 里不得出现 `shell: true`、`execSync`、`spawnSync`、`child_process.exec` ——
+  「不经过 shell」这条约束本来就该有直接断言，而不只是靠工具名间接推断。
+- **清单的 `guarantees` 文案里没有「沙箱」二字**，测试断言 `/沙箱/` 失败。
+  改的是实现：清单是给模型看的边界声明，确实应该写明「路径沙箱」而不是只给一个文件路径。
+
+### 实测
+
+49 条断言全过；原有 54 / 20 / 23 / 15 / 17 条无回归；`node eval/run_eval.js --strict` 通过。
+
+边界实测（全部被拒且错误可解释）：`../eda比赛`、`E:/Windows`、`cases/../../..`、`.git`、
+junction 指向仓库外、`shell: true`、未实现的规则名、`limit` 传字符串、未知工具、
+未知厂商、缺 `confirm`、位号里夹带 `; rm -rf /`、模型名里夹带 `&& calc`。
+
+### 未决
+
+- **未在真实 Agent 宿主里端到端挂载。** 目前只以 `node src/agent/tools.js call ...` 验证过。
+  `tools.json` 形状与 MCP `tools/list` 一致，但没有实测过 MCP 客户端加载。
+- **`export_topology` 的 `execute=true` 只验证了「CLI 不存在」分支**（结构化错误 `cli_not_found`），
+  真实 EDA 会话下的执行未在工具层回归。
+- `extract_datasheets` 的子进程超时设为 30 分钟，未做并发与配额上限。
+
+### 补一条：清单比对必须归一化换行
+
+`skill/tools.json` 与代码生成结果做逐字节比对，是为了防手改漂移。但 Windows 上 git 检出常为 CRLF
+（`core.autocrlf`），而 `--write-schema` 写出的是 LF —— 不归一化的话，这条断言会在别的机器上假失败，
+而假失败会诱使人去「重新生成清单」，反而把真实漂移一起覆盖掉。
+已在测试里归一化 `\r\n`，并实测把文件改成 CRLF 后 49 条仍全过。

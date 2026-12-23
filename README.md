@@ -9,7 +9,7 @@
 面向首板投板前的电气安全审查环节。现有 ERC 只能检查语法与连接性错误，查不出需要跨器件知识才能发现的隐患；本项目把工程的实际连接关系与器件手册中的额定值、降额曲线、安全工作区数据做联合推理，输出可逐条核验的审查报告。
 
 **当前状态：进行中。** 已实现拓扑提取、评测骨架、第一类隐患（跨电压域直连）的完整闭环，
-以及增量复核（只报告改动影响面）与手册缺失的异常路径；
+增量复核（只报告改动影响面）与手册缺失的异常路径，以及对外的 Agent Skill 与工具集；
 其余隐患类别、修复补丁写回尚未实现；多模型横向评测已产出四家对比表。
 详见「现有限制」与 `docs/devlog.md`。
 
@@ -78,12 +78,20 @@ node test/datasheet_extract.test.js
 # 3b. 增量审查与异常路径自检（17 条断言，重点是防漏报的负向验证）
 node test/incremental.test.js
 
+# 3c. Agent 工具层自检（49 条断言，重点是边界：越界路径、未声明参数、密钥脱敏）
+node test/agent_tools.test.js
+
 # 4. 审查一个案例
 node src/engine/review.js cases/case2-synthetic-cross-domain --out tmp/findings.json
 
 # 4b. 增量审查：只报告相对基线改动影响到的部分
 node src/engine/review.js cases/case3-incremental-missing-datasheet \
   --baseline cases/case2-synthetic-cross-domain --out tmp/findings-inc.json
+
+# 4c. 通过工具层调用（Agent 用法，参数是结构化 JSON）
+node src/agent/tools.js --list
+node src/agent/tools.js call review_board \
+  --json '{"caseDir":"cases/case2-synthetic-cross-domain"}'
 
 # 5. 评测（findings + ground truth → 召回率/误报报告）
 node eval/report.js cases/case2-synthetic-cross-domain --findings tmp/findings.json --out tmp/report
@@ -199,6 +207,48 @@ case2 的 ground truth 与引擎规则由同一人构造，100% 召回存在「�
 
 15 条断言全过，说明评测链路在真正判定，而不是「引擎输出什么都说对」。
 
+## Agent Skill 与工具集
+
+模型不直接拼 CLI 参数 —— 这不是风格偏好，而是安全边界：CLI 参数拼错一个引号就可能变成另一条命令，
+而嘉立创的 `invoke --code-file` 一旦允许模型指定脚本路径，等于允许它在宿主客户端里执行任意代码。
+
+因此工具层（`src/agent/`）给出三条硬规则：
+
+1. **没有通用命令执行工具。** 工具名是枚举，参数是封闭 schema（`additionalProperties: false`），
+   未声明的参数一律拒绝，而不是静默忽略 —— 忽略会让模型以为自己的参数生效了。
+2. **命令行由代码拼装。** 需要子进程的两个工具（导出拓扑、抽取手册）脚本路径写死在代码里，
+   模型只能给结构化参数；子进程一律 `execFile`，不启用 shell。
+3. **路径必须落在本仓库内。** `src/agent/sandbox.js` 拒绝越界、`.git` 与符号链接逃逸。
+   这是「不读取其他项目文件」这条约束的可执行形式 —— 靠提示词自觉是约束不住的。
+
+| 工具 | 用途 | 写文件 |
+| --- | --- | --- |
+| `list_cases` | 案例清单、数据齐备情况、GT 确认状态 | 否 |
+| `describe_rules` | 隐患类别全表 + 已实现哪些 | 否 |
+| `inspect_topology` | 读拓扑（summary / components / nets / pins） | 否 |
+| `review_board` | 跑审查规则，`baseline` 走增量 | 仅 `saveFindings=true` |
+| `trace_finding` | 把一条结论追溯到证据链、引脚、网络与手册条目 | 否 |
+| `evaluate_case` | 内存中评测召回率 / 误报 / 依据可核验率 | 否 |
+| `export_topology` | 从 EDA 导出拓扑（默认只规划不执行） | `execute=true` 时 |
+| `extract_datasheets` | 抽取手册参数（需 `confirm=true`） | 是 |
+
+```bash
+node src/agent/tools.js --list          # 工具清单
+node src/agent/tools.js --schema        # 全部入参 schema
+node src/agent/tools.js --write-schema  # 重新生成 skill/tools.json
+
+# 追溯一条结论：返回证据链 + 每条证据「怎么核验」+ 拓扑原始记录 + 手册条目
+node src/agent/tools.js call trace_finding \
+  --json '{"caseDir":"cases/case2-synthetic-cross-domain","findingId":"F1"}'
+```
+
+`skill/SKILL.md` 是给模型看的操作规范（能力边界、五条硬约束、推荐工作流、汇报规范）；
+`skill/tools.json` 是工具清单，条目形状与 MCP `tools/list` 一致（`name` / `description` / `inputSchema`）。
+清单由 `--write-schema` 生成、不含时间戳，因此可以被测试逐字节比对，防止与代码漂移。
+
+工具层刻意**不提供写回工程的入口**：修复补丁与 Dry-Run 尚未实现，
+与其暴露一个没验证过的写回能力，不如先不给。
+
 ## 目录结构
 
 ```
@@ -210,14 +260,19 @@ src/engine/   审查引擎
   incremental.js      增量影响面计算与基线一致性校验
   rules/              隐患规则（当前 1 类）
   review.js           主流程与 CLI（全量 / 增量）
+src/agent/     Agent 工具层
+  tools.js            8 个工具 + 调度入口 + 清单生成
+  schema.js           入参校验（JSON Schema 最小子集，零依赖）
+  sandbox.js          路径沙箱
 src/datasheet/ 手册参数抽取
   vocabulary.js       受控参数词表（parameterClass 由词表固定）
   totext.js           PDF → 分页文本（保留页码供溯源）
   extract.js          模型抽取 + 六道机器校验 + 分块
 src/llm/      厂商无关的模型调用层（零依赖，密钥只从环境变量读）
 src/topology/ 离线拓扑分析
+skill/        Agent Skill 规范（SKILL.md）与工具清单（tools.json）
 eval/         评测器：匹配器 / 报告 / 自检 / 负向测试
-test/         抽取校验器自检与手册分页 fixture
+test/         抽取校验器 / 增量 / 工具层自检与手册分页 fixture
 cases/        测试案例（topology.json + ground_truth.json + datasheets.json）
 datasheets/   手册参数格式说明
 scripts/      EDA 交互脚本 + 手册抽取 CLI + 合成案例生成（case2 / case3）
@@ -256,7 +311,11 @@ docs/         API 地图、目标验收表、开发记录
   U3 未使用通道悬空判为范围外；轨电压未知但本板跨域结论恒为 0；C6/C8 额定 250V 属裕量充裕。
 - **增量复核已实现**（`src/engine/incremental.js`），但只在合成案例上验证过：
   真实工程的多处同时改动、跨图页改动尚未实测。
-- **修复补丁与 Dry-Run 写回未实现**，当前引擎只读、不写回工程。
+- **修复补丁与 Dry-Run 写回未实现**，当前引擎只读、不写回工程；工具层也刻意不暴露写回入口。
+- **工具层只在本地以 CLI 形式验证过**（`node src/agent/tools.js call ...`），
+  尚未在真实 Agent 宿主里做过端到端挂载；`skill/tools.json` 的条目形状与 MCP `tools/list` 一致，
+  但没有实测过 MCP 客户端的加载。`export_topology` 的 `execute=true` 分支只验证了
+  「CLI 不存在时给出结构化错误」，真实 EDA 会话下的执行未在工具层回归。
 - `ONLINE` 模式下工程不落盘为 `.eprj3`，测试工程以导出的 `topology.json` 形式入库。
 - 词表精度待改进：`forward_current_abs_max` 同时涵盖 `IF`（DC 正向电流）与 `IO`（平均整流电流），
   实测 1N4148 两者分别是 300 mA 与 200 mA。当前靠 `verbatim` / `conditions` 字段可辨识，

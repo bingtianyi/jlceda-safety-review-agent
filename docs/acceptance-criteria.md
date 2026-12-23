@@ -62,15 +62,15 @@
 | 场景与痛点说明 | 已完成 | README「目标用户与场景」 |
 | 跨手册联合推理（第 1 类：跨电压域直连） | 已完成 | `src/engine/rules/cross_domain.js`；case2 召回 100% |
 | 其余四类隐患（时序 / DC-Bias / SOA / 热降额 / 端接） | 未开始 | `eval/taxonomy.js` 已定义，规则未实现 |
-| 结论可逐条核验 | 已完成 | case2 依据可核验率 100%；`eval/selftest.js` 23 条断言 |
+| 结论可逐条核验 | 已完成 | case2 依据可核验率 100%；`eval/selftest.js` 23 条断言；工具层 `trace_finding` 给出每条证据的核验步骤 |
 | 工程拓扑提取 | 已完成 | `scripts/extract_topology.js`，case1 实测 33 器件 / 82 引脚 |
 | 手册参数抽取 | 部分完成 | 3 个器件 × 4 家模型实测；覆盖面不足以给出统计结论 |
 | 增量复核（case3） | 已完成 | `src/engine/incremental.js`；`test/incremental.test.js` 17 条断言 |
 | 异常路径：手册缺失报依据不足 | 已完成 | case3 的 U4；报告「预期核对」表 |
-| 修复补丁与 Dry-Run 写回 | 未开始 | 引擎当前只读 |
+| 修复补丁与 Dry-Run 写回 | 未开始 | 引擎当前只读；工具层刻意不暴露写回入口 |
 | 多模型横向评测（≥3 家） | 已完成 | 四家实测，`eval/bench/latest.md` |
 | 网表与 BOM 交叉校验 | 未开始 | 仅有导出脚本，无校验模块 |
-| 对外暴露为 Agent Skill 与工具集 | 未开始 | 仓库内无 skill 目录 |
+| 对外暴露为 Agent Skill 与工具集 | 部分完成 | `skill/SKILL.md` + `skill/tools.json` + `src/agent/`；8 个工具、49 条断言；**尚未在真实 Agent 宿主里端到端挂载** |
 | 演示视频 | 未开始 | — |
 | case1 误报基线 | 已完成 | GT 已人工确认（0 隐患）；引擎 0 结论 / 0 误报，`--strict` 通过 |
 | case2 召回基准 | 已完成 | 合成案例，召回 100% |

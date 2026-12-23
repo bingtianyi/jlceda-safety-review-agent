@@ -1,0 +1,275 @@
+{
+  "schema": "jlceda-safety-agent-tools/1",
+  "generatedFrom": "src/agent/tools.js",
+  "note": "由 `node src/agent/tools.js --write-schema` 生成，请勿手改。形状与 MCP tools/list 的条目一致（name / description / inputSchema）。",
+  "guarantees": [
+    "没有通用命令执行工具：工具名是枚举，参数是封闭 schema，未声明的参数一律拒绝。",
+    "子进程命令行由代码拼装，脚本路径写死，模型不能指定脚本或传入命令行字符串。",
+    "所有路径参数必须落在本仓库内：路径沙箱（src/agent/sandbox.js）拒绝越界、.git 与符号链接逃逸。",
+    "工具输出经过密钥脱敏，不回显任何 *_API_KEY / *_TOKEN 的值。",
+    "不提供写回工程的入口：修复补丁与 Dry-Run 尚未实现，工具层不暴露未验证的能力。"
+  ],
+  "tools": [
+    {
+      "name": "list_cases",
+      "title": "列出可用案例",
+      "description": "列出仓库内全部案例及其数据齐备情况：是否已有拓扑、手册参数、findings，以及 ground truth 的确认状态与增量基线。用于在审查前确定「能对哪个案例做什么」。",
+      "readOnly": true,
+      "sideEffects": "无",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "name": "describe_rules",
+      "title": "列出隐患类别与已实现规则",
+      "description": "返回隐患类别全表（单一事实来源 eval/taxonomy.js）以及哪些类别已有规则实现。调用 review_board 之前应先看这里：未实现的类别不会给出任何结论，也不允许推测。",
+      "readOnly": true,
+      "sideEffects": "无",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "name": "inspect_topology",
+      "title": "查看工程拓扑",
+      "description": "读取案例的 topology.json 并按视图返回结构化数据：summary（统计与位号/网络名清单）、components（器件）、nets（网络及其引脚）、pins（扁平引脚表）。只返回工程原始拓扑；电源轨与电压域属于审查引擎的推断，请用 review_board 获取。",
+      "readOnly": true,
+      "sideEffects": "无",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseDir"
+        ],
+        "properties": {
+          "caseDir": {
+            "type": "string",
+            "minLength": 1,
+            "description": "案例目录，须在仓库内"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "components",
+              "nets",
+              "pins"
+            ],
+            "description": "默认 summary"
+          },
+          "designator": {
+            "type": "string",
+            "minLength": 1,
+            "description": "只返回该位号（components / pins 视图）"
+          },
+          "net": {
+            "type": "string",
+            "minLength": 1,
+            "description": "只返回该网络（nets 视图）"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "返回条数上限，默认 200"
+          }
+        }
+      }
+    },
+    {
+      "name": "review_board",
+      "title": "审查电路板",
+      "description": "对案例跑审查引擎，返回结论（confirmed / 依据不足）、已排除项、电源轨推断与覆盖统计。传 baseline 则为增量模式：只报告相对基线受影响的部分，未受影响的结论归入 inherited。引擎只读，不写回工程；saveFindings=true 时才把结果写到 <caseDir>/findings.json。",
+      "readOnly": false,
+      "sideEffects": "saveFindings=true 时写入 <caseDir>/findings.json（该文件已被 .gitignore 忽略）",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseDir"
+        ],
+        "properties": {
+          "caseDir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseline": {
+            "type": "string",
+            "minLength": 1,
+            "description": "增量基线案例目录，须在仓库内"
+          },
+          "rules": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "cross_domain_direct_connect"
+              ]
+            },
+            "description": "只跑这些规则；不给则跑全部已实现规则"
+          },
+          "saveFindings": {
+            "type": "boolean",
+            "description": "默认 false"
+          }
+        }
+      }
+    },
+    {
+      "name": "trace_finding",
+      "title": "追溯一条结论的证据",
+      "description": "给定结论编号，返回它的完整证据链、涉及的引脚与网络在拓扑中的原始记录，以及 datasheets.json 中对应的手册条目。用途是让每条结论都能被逐条核验：评审照着 verification.steps 就能打开手册与工程核对。",
+      "readOnly": true,
+      "sideEffects": "无（会在内存中重跑一次引擎，不写文件）",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseDir",
+          "findingId"
+        ],
+        "properties": {
+          "caseDir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "findingId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "结论编号，如 F1"
+          },
+          "baseline": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "evaluate_case",
+      "title": "评测一个案例",
+      "description": "在内存中跑「引擎 + 匹配器」，返回召回率、加权召回、误报、依据可核验率与漏检清单。不写 findings.json 也不写 report.md（需要落盘报告请用 CLI：node eval/run_eval.js）。",
+      "readOnly": true,
+      "sideEffects": "无",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseDir"
+        ],
+        "properties": {
+          "caseDir": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "export_topology",
+      "title": "从嘉立创 EDA 导出拓扑",
+      "description": "驱动嘉立创 EDA 专业版 CLI，从当前已打开的工程导出结构化拓扑。脚本路径写死在代码里（scripts/extract_topology.js），模型只能给出参路径与会话号，不能指定脚本，也不能拼命令行。默认 execute=false，只返回将要执行的命令供核验。",
+      "readOnly": false,
+      "sideEffects": "execute=true 时在宿主 EDA 客户端内执行导出脚本，并写入 outPath",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "outPath"
+        ],
+        "properties": {
+          "outPath": {
+            "type": "string",
+            "minLength": 1,
+            "description": "输出文件路径，须在仓库内"
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "EDA 会话号；execute=true 时必填"
+          },
+          "execute": {
+            "type": "boolean",
+            "description": "默认 false（只规划不执行）"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "outPath 已存在时是否覆盖，默认 false"
+          }
+        }
+      }
+    },
+    {
+      "name": "extract_datasheets",
+      "title": "从器件手册抽取参数",
+      "description": "对案例内的器件跑「下载手册 → 分页文本 → 模型抽取 → 机器校验」，产出 datasheets.json。会调用真实模型并消耗额度，且抽取不幂等（同一手册两次结果可能不同），因此必须显式传 confirm=true。dryRun=true 时只返回将执行的命令。",
+      "readOnly": false,
+      "sideEffects": "写入 <caseDir>/datasheets.json；调用模型并消耗额度；下载手册 PDF 到 .cache/",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "caseDir",
+          "provider",
+          "confirm"
+        ],
+        "properties": {
+          "caseDir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "deepseek",
+              "qwen",
+              "bailian-deepseek",
+              "kimi",
+              "glm",
+              "siliconflow",
+              "openai",
+              "openrouter",
+              "ollama",
+              "anthropic",
+              "mock"
+            ],
+            "description": "模型厂商；mock 为离线桩，不产生真实抽取结果"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[A-Za-z0-9._/\\-]+$"
+          },
+          "designators": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9._\\-]{0,31}$"
+            },
+            "description": "只抽取这些位号；不给则按类别优先级抽取"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "覆盖已有输出（默认合并）"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "只返回将执行的命令，不执行"
+          },
+          "confirm": {
+            "const": true,
+            "description": "必须为 true：确认本次调用会消耗模型额度并改写 datasheets.json"
+          }
+        }
+      }
+    }
+  ]
+}
