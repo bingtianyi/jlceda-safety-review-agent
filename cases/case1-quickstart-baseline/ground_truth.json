@@ -11,16 +11,17 @@
   },
   "topology": "topology.json",
   "review": {
-    "status": "pending_human_review",
-    "reviewedBy": null,
-    "reviewedAt": null,
-    "warning": "本文件的 hazards 尚未经人工确认。review.status 不为 approved 时，评测结果只能用于回归对比，不能作为召回率/误报率的正式结论。"
+    "status": "approved",
+    "reviewedBy": "项目作者 bingtianyi（人工确认）",
+    "reviewedAt": "2026-12-23",
+    "warning": null,
+    "note": "三个 openQuestions 已逐条查实并由人工定性，结论见各条 resolution。hazards 为空即正式结论：本工程在已实现规则范围内无隐患。"
   },
   "hazards": [],
   "expected": {
     "hazardCount": 0,
     "maxAcceptableFalsePositives": 3,
-    "rationale": "该工程是官方教学示例，器件选型与连接为常规做法。基线板的作用是测量误报，因此预期隐患数为 0；实际取值须由人工复核后确认。"
+    "rationale": "该工程是官方教学示例，器件选型与连接为常规做法。基线板的作用是测量误报，因此预期隐患数为 0。三个疑点经查实后定性：U3 未使用通道悬空属范围外（Q1）、轨电压未知但本板跨域结论恒为 0（Q2）、C6/C8 额定 250V 属裕量充裕（Q3）。人工确认后 hazards 为空即为正式结论。"
   },
   "openQuestions": [
     {
@@ -32,8 +33,8 @@
       "candidateCategoryNote": "当前 taxonomy 中没有「未使用通道处理」这一类，若确认为隐患需先补充类别。",
       "verified": "已核对拓扑：stats.floatingPinCount = 3，与 U3.5 / U3.6 / U3.7 完全对应；这三个引脚不出现在任何网络的引脚列表里。悬空属实。",
       "recommendation": "建议判为**范围外**，不计入 hazards。理由：悬空输入导致的是该通道输出饱和与静态功耗上升，不会使任何引脚超出绝对最大额定值，不属于本项目定位的「电气安全裕量」范畴；且 taxonomy 目前无对应类别，强行归入 decoupling_insufficient（去耦不足）属于类别误用。",
-      "resolution": null,
-      "resolutionNote": "建议已给出，是否采纳需人工确认后填写。"
+      "resolution": "已采纳：判为范围外，不计入 hazards。U3 第 2 路悬空属实，但它不导致任何引脚超绝对最大额定值，不属于本项目的安全裕量审查范畴；taxonomy 亦无对应类别。本条记录保留，作为日后若新增「未使用通道处理」类别时的回溯依据。",
+      "resolvedAt": "2026-12-23"
     },
     {
       "id": "Q2",
@@ -43,8 +44,8 @@
       "candidateCategory": null,
       "verified": "已核对拓扑：VCC 由 VCC_IN 经二极管 D1 降压得到（D1.2 阳极在 VCC_IN、D1.1 阴极在 VCC），工程内无稳压器输出引脚挂在 VCC 上。U1 只有两个引脚，分别接 GND 与 VCC_IN，并未接到 VCC，因此它不是 VCC 的来源。轨电压确实无法从工程确定，引擎输出 unknown 是正确行为。",
       "recommendation": "保持 unknown，不得从型号字符串里的「5.0」反推 —— 那是 inferred 级证据，支撑不了 confirmed 结论。**更重要的是：本板在跨电压域这一类上恒为 0 结论，与轨电压无关。** U3 与 U4 同挂 VCC 轨，属同一电压域；U1 只接在 VCC_IN 与 GND 上、不参与任何信号网络；D1 是二极管，不定义独立电压域。因此即便日后补上轨电压，case1 的跨域结论数仍是 0。",
-      "resolution": null,
-      "resolutionNote": "建议已给出，是否采纳需人工确认后填写。"
+      "resolution": "已采纳：轨电压保持 unknown，不从型号字符串反推。同时确认本板跨电压域结论恒为 0 —— U3 与 U4 同挂 VCC 属同一电压域，U1 不参与任何信号网络，D1 作为二极管不定义独立电压域。因此 case1 的零结论不依赖轨电压是否可确定。",
+      "resolvedAt": "2026-12-23"
     },
     {
       "id": "Q3",
@@ -54,8 +55,8 @@
       "candidateCategory": null,
       "verified": "已核对拓扑：C6 接在 VO1 与 $1N13327 之间、C8 接在 VO2 与 $1N15445 之间，两端都不是电源轨。器件库属性里的 Voltage Rated = 250V 属 abs_max 级，引擎只在比对时使用，不会因为「额定值高」而报异常。",
       "recommendation": "判为非隐患。额定值远高于工作电压是裕量充裕，方向与隐患相反。可留作日后实现「电容 DC-Bias 裕量不足」时的对照样例。",
-      "resolution": null,
-      "resolutionNote": "建议已给出，是否采纳需人工确认后填写。"
+      "resolution": "已采纳：判为非隐患。额定 250V 远高于实际工作电压，属裕量充裕，方向与隐患相反；且 C6/C8 两端都不是电源轨，不会被引擎误报。留作日后实现「电容 DC-Bias 裕量不足」时的对照样例。",
+      "resolvedAt": "2026-12-23"
     }
   ]
 }

@@ -703,7 +703,13 @@ case3 的「预期核对」三项全过：未改动的 `SIG_TO_3V3` 不出现在
 
 ### 未决
 
-- **case1 的 ground truth 仍未人工确认**。三个疑点已查实：
-  U3 第二通道（引脚 5/6/7）确实全部悬空（`floatingPinCount = 3`）；
-  VCC 由 VCC_IN 经 D1 降压得到、工程内无稳压器，轨电压确实无法从工程确定；
-  C6/C8 额定 250V 属充裕而非隐患。是否把「未使用通道悬空」计入 hazards 需要人工定性。
+- **case1 的 ground truth 已人工确认**（`review.status = approved`）。三个疑点的定性：
+  - Q1 U3 第二通道悬空 —— 判为**范围外**，不计入 hazards。它不会使任何引脚超绝对最大额定值，
+    不属于安全裕量审查范畴，taxonomy 也无对应类别。
+  - Q2 轨电压未知 —— 保持 unknown，不从型号字符串反推。**本板跨域结论恒为 0**：
+    U3 与 U4 同挂 VCC 属同一电压域，U1 只接 VCC_IN 与 GND、不参与任何信号网络，
+    D1 作为二极管不定义独立电压域。
+  - Q3 C6/C8 额定 250V —— 判为非隐患，属裕量充裕。
+
+  至此三个案例的 GT 全部 approved，`node eval/run_eval.js --strict` 通过，
+  case1 的「0 结论 / 0 误报」可作为正式误报基线。

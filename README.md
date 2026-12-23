@@ -153,7 +153,7 @@ EXE="/path/to/lceda-pro/lceda-pro.exe"
 
 | 案例 | 来源 | 用途 | 实测结果 |
 | --- | --- | --- | --- |
-| case1 | 官方示例工程_快速入门（波形变换电路） | 误报基线 | 0 结论 / 0 误报；16 个网络中无跨器件信号连接。**GT 仍待人工确认** |
+| case1 | 官方示例工程_快速入门（波形变换电路） | 误报基线 | 0 结论 / 0 误报；16 个网络中无跨器件信号连接。GT 已人工确认（0 隐患） |
 | case2 | **合成拓扑**（`scripts/make_synthetic_case.js` 生成） | 召回基准 | 召回 100%、精确 100%、依据可核验 100% |
 | case3 | **合成拓扑**（`scripts/make_case3.js` 从 case2 派生） | 增量与异常 | 增量报告 2 条、升级 0 条；未改动的 `SIG_TO_3V3` 不出现在报告里；手册缺失的 U4 报依据不足 |
 
@@ -250,10 +250,10 @@ docs/         API 地图、目标验收表、开发记录
   而不是"规则能不能用上"。DeepSeek 快 3.4 倍且质量不逊；
   `input_voltage_abs_max=±15V` 只有 DeepSeek 与 Qwen 抽到。
 - **case2 / case3 是合成拓扑**，真实隐患板需自行绘制（不使用任何非公开资料）。
-- **case1 的 ground truth 尚未经人工确认**（`review.status = pending_human_review`），
-  因此它的「0 误报」目前只能用于回归对比，不能当作正式误报率结论。
-  三个待确认疑点（U3 未使用通道悬空、电源轨电压无法从工程确定、C6/C8 额定 250V 属充裕）
-  已逐条查实并给出处理建议，见 `cases/case1-quickstart-baseline/ground_truth.json` 的 `openQuestions`。
+- **case1 的 ground truth 已人工确认**（`review.status = approved`，0 隐患），
+  「0 结论 / 0 误报」可作为正式误报基线。三个疑点的核对记录与定性结论保留在
+  `cases/case1-quickstart-baseline/ground_truth.json` 的 `openQuestions` 里：
+  U3 未使用通道悬空判为范围外；轨电压未知但本板跨域结论恒为 0；C6/C8 额定 250V 属裕量充裕。
 - **增量复核已实现**（`src/engine/incremental.js`），但只在合成案例上验证过：
   真实工程的多处同时改动、跨图页改动尚未实测。
 - **修复补丁与 Dry-Run 写回未实现**，当前引擎只读、不写回工程。
