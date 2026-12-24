@@ -46,6 +46,13 @@ const TAXONOMY = {
     desc: '电源引脚缺少足够容量或足够近的去耦电容。',
     needsDatasheet: false,
   },
+  sch_pcb_mismatch: {
+    name: '原理图与 PCB 不一致',
+    desc:
+      '原理图网表与 PCB 实际连接不一致（器件、焊盘/引脚映射或网络连接关系对不上），' +
+      '典型成因是原理图改动未同步到 PCB。ERC 与 DRC 各自都查不出，只有两侧对账才能发现。',
+    needsDatasheet: false,
+  },
 };
 
 // 严重度权重：用于加权召回率。高危隐患漏检的代价应显著高于低危。

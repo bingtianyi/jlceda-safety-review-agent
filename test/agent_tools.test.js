@@ -317,23 +317,31 @@ test('list_cases：四个案例，GT 全部已确认，case3 带增量基线', a
   assert.strictEqual(c4.hasDatasheets, true);
 });
 
-test('describe_rules：8 类，3 类已实现，且已实现的都是不读手册的两类加跨电压域', async () => {
+test('describe_rules：9 类，4 类已实现，且已实现的都是不读手册的三类加跨电压域', async () => {
   const d = await ok('describe_rules', {});
-  assert.strictEqual(d.summary.total, 8);
-  assert.strictEqual(d.summary.implemented, 3);
+  assert.strictEqual(d.summary.total, 9);
+  assert.strictEqual(d.summary.implemented, 4);
   assert.deepStrictEqual(d.implementedRules, [
     'cross_domain_direct_connect',
     'decoupling_insufficient',
     'missing_termination',
+    'sch_pcb_mismatch',
   ]);
   assert.ok(d.summary.notImplemented.includes('mos_soa_exceeded'));
   assert.ok(d.categories.every((c) => typeof c.needsDatasheet === 'boolean'));
-  // 纯拓扑规则必须标 needsDatasheet: false —— taxonomy 与实现不一致会让评审误判能力边界
+  // 纯拓扑 / 纯工程规则必须标 needsDatasheet: false —— taxonomy 与实现不一致会让评审误判能力边界
   const byCat = Object.fromEntries(d.categories.map((c) => [c.category, c]));
   assert.strictEqual(byCat.decoupling_insufficient.needsDatasheet, false);
   assert.strictEqual(byCat.missing_termination.needsDatasheet, false);
+  assert.strictEqual(byCat.sch_pcb_mismatch.needsDatasheet, false);
   assert.strictEqual(byCat.decoupling_insufficient.implemented, true);
   assert.strictEqual(byCat.missing_termination.implemented, true);
+  assert.strictEqual(byCat.sch_pcb_mismatch.implemented, true);
+  // 唯一读手册的已实现类别仍只有跨电压域
+  assert.strictEqual(
+    d.categories.filter((c) => c.implemented && c.needsDatasheet).map((c) => c.category).join(','),
+    'cross_domain_direct_connect'
+  );
 });
 
 test('inspect_topology：summary 与 topology.json 的 stats 一致', async () => {
