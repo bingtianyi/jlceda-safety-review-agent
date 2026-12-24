@@ -4,10 +4,15 @@
 //   lceda-pro invoke --session <id> --code-file scripts/extract_topology.js \
 //     --args '{"outPath":"E:/.../cases/case1/topology.json"}'
 //
+// 可选参数（多板工程必须指定，否则可能取到别的板）：
+//   {"boardUuid":"<uuid>"}      只导出该板子关联的原理图
+//   {"schematicUuid":"<uuid>"}  只导出该原理图
+//   两者都不给时保持旧行为：取工程内第一个图页所属的原理图。
+//
 // 前置：会话已打开工程（open --path）。
 //
 // 产出（topology.json）：
-//   project      工程与图页标识
+//   project      工程与图页标识（含 schematicUuid，用于与 PCB 侧配对）
 //   components   器件列表，含位号、型号、厂商、LCSC、Datasheet、全部 props
 //   nets         网络 -> 引脚列表（由 pinInfoMap[].net 反向聚合）
 //   pins         扁平引脚表（位号 + 引脚号 -> 网络）
@@ -17,16 +22,36 @@
 //   - 连接关系以 getNetlistFile 的 pinInfoMap 为准（唯一实测可靠的来源）。
 //   - 画布侧 getAll() 额外采集，因为它带 otherProperty（如 Datasheet）且能识别
 //     netflag / netport / sheet，用于解释与网表的器件数差异。
+//   - **网表是整个原理图的，不是单页的**（2026-12-24 实测：同一 schematic 的两页
+//     导出结果完全一致）。因此激活该 schematic 的任意一页即可，但**必须先选对 schematic** ——
+//     多板工程里"第一个图页"可能属于另一块板。
 
 const args = __CLI__.args || {};
 const outPath = args.outPath;
 if (!outPath) throw new Error('必须提供 outPath');
 
-// ---- 1. 激活图页（硬前置，缺失会导致画布接口与网表导出全部失败） ----
-const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+// ---- 1. 选定原理图并激活其图页（硬前置，缺失会导致画布接口与网表导出全部失败） ----
+let pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!Array.isArray(pages) || !pages.length) throw new Error('工程内没有原理图图页');
 
+if (args.boardUuid) {
+  const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+  const board = boards.find((b) => b.uuid === args.boardUuid);
+  if (!board) throw new Error('指定的 boardUuid 不存在：' + args.boardUuid);
+  if (!board.schematic || !Array.isArray(board.schematic.page) || !board.schematic.page.length) {
+    throw new Error('该板子没有关联原理图：' + args.boardUuid);
+  }
+  pages = board.schematic.page;
+}
+
+if (args.schematicUuid) {
+  const filtered = pages.filter((p) => p.parentSchematicUuid === args.schematicUuid);
+  if (!filtered.length) throw new Error('指定的 schematicUuid 下没有图页：' + args.schematicUuid);
+  pages = filtered;
+}
+
 const pageUuids = pages.map((p) => p.uuid);
+const schematicUuid = pages[0].parentSchematicUuid || null;
 await eda.dmt_EditorControl.openDocument(pageUuids[0]);
 await eda.dmt_EditorControl.waitForDocumentReady(pageUuids[0]);
 
@@ -120,6 +145,7 @@ const topology = {
   project: {
     uuid: project.uuid,
     friendlyName: project.friendlyName,
+    schematicUuid,
     pageUuids,
   },
   stats: {
