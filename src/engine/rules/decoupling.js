@@ -79,6 +79,45 @@ function isZeroOhm(comp) {
   return false;
 }
 
+// ---------- 采样电阻识别 ----------
+// 2026-12-24 真板语料实测：`ESP32-Typec电流表` 用 INA226 做电流监测，
+// 它的 VIN+ / VIN- / VBUS 是**采样输入**，被 pinFunction 当成电源引脚，
+// 于是 VIN / VOUT 两条"轨"被判成去耦缺失（真板误报 2 条）。
+//
+// 判据只认器件库属性，不从型号字符串猜：
+//   · Type / Description / LCSC Part Name 明确写「采样电阻 / 分流电阻 / shunt / current sense」；
+//   · 或阻值 ≤ 0.1Ω（毫欧级，只可能是分流电阻）。
+// 不放宽到「任意非零电阻」：10k 的 RC 滤波电阻隔离出去的电容仍必须判缺失，
+// 那是本规则最吃重的防漏报用例。
+function resistanceOhms(p) {
+  const texts = [p.Value, p.Resistance, p['LCSC Part Name']]
+    .filter(Boolean)
+    .map(String);
+  for (const t of texts) {
+    let m = t.match(/(^|[^\d.])(\d+(?:\.\d+)?)\s*(mΩ|mohm|mR)(?![a-z])/i);
+    if (m) return parseFloat(m[2]) / 1000;
+    m = t.match(/(^|[^\d.])(\d+(?:\.\d+)?)\s*(kΩ|kohm|k)(?![a-z])/i);
+    if (m) return parseFloat(m[2]) * 1000;
+    m = t.match(/(^|[^\d.])(\d+(?:\.\d+)?)\s*(MΩ|meg)(?![a-z])/i);
+    if (m) return parseFloat(m[2]) * 1e6;
+    m = t.match(/(^|[^\d.])(\d+(?:\.\d+)?)\s*(Ω|ohm|R)(?![a-z])/i);
+    if (m) return parseFloat(m[2]);
+  }
+  return null;
+}
+
+function isShuntResistor(comp) {
+  const p = (comp && comp.props) || {};
+  const texts = [p.Type, p.Description, p['LCSC Part Name']]
+    .filter(Boolean)
+    .map(String);
+  for (const t of texts) {
+    if (/采样电阻|分流电阻|current[\s-]?sense|shunt/i.test(t)) return true;
+  }
+  const ohms = resistanceOhms(p);
+  return ohms !== null && ohms > 0 && ohms <= 0.1;
+}
+
 // ---------- 主规则 ----------
 // ctx: { topology, rails, pinRailIndex, knowledge }
 function checkDecoupling(ctx) {
@@ -87,6 +126,18 @@ function checkDecoupling(ctx) {
 
   const groundNets = new Set(rails.filter((r) => r.kind === 'ground').map((r) => r.net));
   const railList = rails.filter((r) => r.kind === 'rail');
+  const railNets = new Set(railList.map((r) => r.net));
+
+  // 能把电「送进」一条轨的器件类别（连接器=板外供电，电感/磁珠/二极管/晶体管=板内传电）
+  const SOURCE_CLASSES = new Set([
+    'connector',
+    'inductor',
+    'ferrite',
+    'diode',
+    'transistor',
+    'fuse',
+    'switch',
+  ]);
 
   // 覆盖率统计：让"零输出"可自证 —— 评审能区分"规则没跑"和"跑了但确实无问题"。
   const coverage = {
@@ -95,6 +146,8 @@ function checkDecoupling(ctx) {
     railsCleared: 0,
     railsWithoutDecoupling: 0,
     railsInsufficient: 0,
+    railsWithoutOnBoardSource: 0,
+    railsDowngradedByShunt: 0,
     capsOnRailsExamined: 0,
     jumpersFollowed: 0,
   };
@@ -254,6 +307,112 @@ function checkDecoupling(ctx) {
           `且未找到可识别的对地电容；但器件 ${unknownBridges.join('、')} 跨接在该轨与地网络之间，` +
           '其类别无法从位号与器件库属性识别，可能正是去耦电容，因此不能判定为去耦缺失。',
         missing: [`${unknownBridges.join('、')} 的器件类别（需确认是否为电容）`],
+      });
+      continue;
+    }
+
+    // ---------- 降级阀：板内没有电源来源 ----------
+    // 2026-12-24 真板语料实测：6 器件的片段工程里 +5V / -5V 轨上只有一颗运放的电源引脚，
+    // 板内既没有连接器 / 稳压器 / 电感 / 二极管 / 晶体管供电，也没有经二端无源件与其它
+    // 电源轨相连 —— 电源与去耦显然由板外或其它图页提供。此时报「去耦缺失」是误报。
+    //
+    // 「有两颗及以上 IC 挂在该轨」视为有板内来源：其中一颗可能就是稳压器输出。
+    // 单靠位号与拓扑分不清 IC 的输出脚与电源脚，因此不做更激进的判断。
+    const sourceParts = [];
+    const shuntLinks = [];
+    const icsOnRail = new Set();
+    for (const p of idx.pinsByNet.get(netName) || []) {
+      const k = klassOf(idx, p.designator);
+      if (k === 'ic') {
+        icsOnRail.add(p.designator);
+        continue;
+      }
+      if (SOURCE_CLASSES.has(k)) {
+        sourceParts.push(`${p.designator}[${k}]`);
+        continue;
+      }
+      if (k === 'resistor') {
+        if ((idx.pinsByDes.get(p.designator) || []).length !== 2) continue;
+        const comp = idx.compByDes.get(p.designator);
+        for (const o of netsOf(idx, p.designator)) {
+          if (!o || o === netName || !railNets.has(o)) continue;
+          if (isShuntResistor(comp)) shuntLinks.push({ r: p.designator, other: o });
+          else sourceParts.push(`${p.designator}[${k}]→${o}`);
+        }
+      }
+    }
+    const hasOnBoardSource = sourceParts.length > 0 || icsOnRail.size >= 2;
+
+    if (!hasOnBoardSource) {
+      coverage.railsInsufficient++;
+      coverage.railsWithoutOnBoardSource++;
+      chain.push(
+        makeEvidence({
+          level: 'verified',
+          kind: 'topology',
+          source: `网络 ${netName} 上的供电 / 传电元件`,
+          parameter: '该轨的板内电源来源',
+          value: '无',
+          unit: null,
+          note:
+            '轨上没有连接器、电感、磁珠、二极管、晶体管、保险丝、开关，' +
+            `也没有经二端电阻与其它电源轨相连；轨上 IC 数 ${icsOnRail.size}`,
+        })
+      );
+      findings.push({
+        category: 'decoupling_insufficient',
+        severity: 'medium',
+        status: 'insufficient_evidence',
+        components: devices,
+        nets: [netName],
+        pins,
+        evidence: toReportEvidence(chain),
+        rationale:
+          `电源轨 ${netName} 上有 ${icPowerPins.length} 个 IC 电源引脚（${pins.join('、')}），` +
+          '且未找到对地电容；但该轨在本板内没有电源来源' +
+          '（无连接器 / 电感 / 磁珠 / 二极管 / 晶体管供电，也未与其它电源轨相连），' +
+          '电源与去耦可能由板外或其它图页提供，因此不能判定为去耦缺失。',
+        missing: ['该轨的电源来源与去耦是否由板外或其它图页提供'],
+      });
+      continue;
+    }
+
+    // ---------- 降级阀：采样路径 ----------
+    // 该轨经采样电阻与另一条电源轨相连 —— 典型是电流检测：两条"轨"其实是
+    // 分流电阻两端，轨上的 IC 引脚是采样输入（INA226 的 VIN+ / VIN- / VBUS），
+    // 不是电源引脚。pinFunction 只看引脚名，分不清这两者，因此降级为依据不足。
+    if (shuntLinks.length) {
+      coverage.railsInsufficient++;
+      coverage.railsDowngradedByShunt++;
+      chain.push(
+        makeEvidence({
+          level: 'verified',
+          kind: 'topology',
+          source: `网络 ${netName} 与其它电源轨之间的采样电阻`,
+          parameter: '该轨是否处于电流采样路径',
+          value: shuntLinks.map((s) => `${s.r}→${s.other}`).join('；'),
+          unit: null,
+          note: '采样电阻判据：器件库属性写明采样电阻 / 分流电阻 / shunt / current sense，或阻值 ≤ 0.1Ω',
+        })
+      );
+      findings.push({
+        category: 'decoupling_insufficient',
+        severity: 'medium',
+        status: 'insufficient_evidence',
+        components: devices,
+        nets: [netName],
+        pins,
+        evidence: toReportEvidence(chain),
+        rationale:
+          `电源轨 ${netName} 上有 ${icPowerPins.length} 个 IC 电源引脚（${pins.join('、')}），` +
+          `且未找到对地电容；但该轨经采样电阻 ${shuntLinks
+            .map((s) => `${s.r}（接 ${s.other}）`)
+            .join('、')} 与另一条电源轨相连，` +
+          '典型为电流采样路径 —— 轨上的 IC 引脚可能是采样输入而非电源引脚，' +
+          '因此不能判定为去耦缺失。',
+        missing: [
+          `轨上 IC 引脚（${pins.join('、')}）是电源引脚还是采样输入（需查该器件手册）`,
+        ],
       });
       continue;
     }
