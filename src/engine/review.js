@@ -29,6 +29,8 @@ const { buildKnowledgeBase } = require('./knowledge');
 const { checkCrossDomain } = require('./rules/cross_domain');
 const { checkDecoupling } = require('./rules/decoupling');
 const { checkTermination } = require('./rules/termination');
+const { checkSchPcbSync } = require('./rules/sch_pcb_sync');
+const { loadPcb } = require('./pcb');
 const { diffTopology, partition, readDatasheetComponents } = require('./incremental');
 
 // 已实现的规则。增删规则改这里。
@@ -38,6 +40,7 @@ const RULES = {
   cross_domain_direct_connect: checkCrossDomain,
   decoupling_insufficient: checkDecoupling,
   missing_termination: checkTermination,
+  sch_pcb_mismatch: checkSchPcbSync,
 };
 
 function loadTopology(caseDir) {
@@ -70,6 +73,9 @@ function runRules(caseDir, opts) {
     rails,
     pinRailIndex: buildPinRailIndex(rails),
     knowledge,
+    // PCB 拓扑是可选输入：案例目录下有 pcb_topology.json 才会有值。
+    // 依赖它的规则（sch_pcb_mismatch）自己判适用性，缺数据时返回「不适用」而不是报错。
+    pcb: loadPcb(caseDir),
   };
 
   const enabled = o.rules
@@ -292,7 +298,9 @@ function main() {
   if (result.checks.length) {
     console.log('已排除:');
     for (const ck of result.checks) {
-      console.log(`  ${ck.net.padEnd(14)} ${ck.reason}`);
+      // net 可能为 null（PCB 侧规则按器件而非按网络排除），回落到器件位号
+      const label = ck.net || ck.component || '-';
+      console.log(`  ${String(label).padEnd(14)} ${ck.reason}`);
     }
     console.log('');
   }
