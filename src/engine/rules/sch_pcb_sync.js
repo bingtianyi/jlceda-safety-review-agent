@@ -43,6 +43,42 @@ function evidencePair(source, parameter, value, note) {
   ];
 }
 
+// 两侧是否确实是同一块板。
+//
+// 抽成共用函数的原因：所有跨「原理图 + PCB」的规则都必须先过这道闸。
+// 2026-12-24 实测踩过的坑：多板工程里若原理图导出取的是"工程第一个图页"，
+// 会拿到**另一块板**的原理图（59 器件 vs PCB 81 器件），直接比对会产出上百条假差异。
+// 这道闸若在两条规则里各写一份，改一边忘一边就会漂移 —— 因此只留这一处。
+//
+// pcb.board.schematicPageUuids 为空时（板子未关联原理图），无法用图页校验，
+// 退化为只比工程 UUID，由 degraded 标出，调用方必须在理由里写明这一降级。
+function boardPairing(topology, pcb) {
+  const schProj = (topology.project && topology.project.uuid) || null;
+  const pcbProj = (pcb.project && pcb.project.uuid) || null;
+  const schPages = (topology.project && topology.project.pageUuids) || [];
+  const pcbPages = (pcb.board && pcb.board.schematicPageUuids) || [];
+
+  const sameProject = !!schProj && !!pcbProj && schProj === pcbProj;
+  const pageOverlap = pcbPages.length ? pcbPages.some((p) => schPages.includes(p)) : null;
+  const sameBoard = sameProject && (pageOverlap === null ? true : pageOverlap);
+
+  return {
+    sameBoard,
+    sameProject,
+    pageOverlap,
+    degraded: pageOverlap === null,
+    schProj,
+    pcbProj,
+    schPages,
+    pcbPages,
+    reason: sameBoard
+      ? null
+      : sameProject
+        ? '工程一致但图页无交集'
+        : '工程 UUID 不同',
+  };
+}
+
 function checkSchPcbSync(ctx) {
   const topology = ctx.topology;
   const pcb = ctx.pcb;
@@ -77,19 +113,14 @@ function checkSchPcbSync(ctx) {
   coverage.pcbComponents = pcbComps.size;
 
   // ---------- 1. 两侧是否同一块板（硬前置） ----------
-  const schProj = (topology.project && topology.project.uuid) || null;
-  const pcbProj = (pcb.project && pcb.project.uuid) || null;
-  const schPages = (topology.project && topology.project.pageUuids) || [];
-  const pcbPages = (pcb.board && pcb.board.schematicPageUuids) || [];
-
-  const sameProject = !!schProj && !!pcbProj && schProj === pcbProj;
-  const pageOverlap = pcbPages.length ? pcbPages.some((p) => schPages.includes(p)) : null;
-
-  // pcb.board.schematicPageUuids 为空时（板子未关联原理图），无法用图页校验，
-  // 退化为只比工程 UUID，并在理由里写明这一降级。
-  const sameBoard = sameProject && (pageOverlap === null ? true : pageOverlap);
+  const pairing = boardPairing(topology, pcb);
+  const schProj = pairing.schProj;
+  const pcbProj = pairing.pcbProj;
+  const schPages = pairing.schPages;
+  const pcbPages = pairing.pcbPages;
+  const sameBoard = pairing.sameBoard;
   coverage.sameBoard = sameBoard;
-  coverage.boardCheckDegraded = pageOverlap === null;
+  coverage.boardCheckDegraded = pairing.degraded;
 
   if (!sameBoard) {
     findings.push({
@@ -110,7 +141,7 @@ function checkSchPcbSync(ctx) {
       ),
       rationale:
         '原理图拓扑与 PCB 拓扑**不是同一块板**，无法对账：' +
-        (sameProject ? '工程一致但图页无交集' : '工程 UUID 不同') +
+        pairing.reason +
         `（原理图 ${schComps.size} 器件 / PCB ${pcbComps.size} 器件）。` +
         '常见原因是多板工程里原理图导出取了另一个板子的图页；' +
         '请用 scripts/extract_topology.js 的 boardUuid 参数重新导出对应板子。',
@@ -342,4 +373,4 @@ function checkSchPcbSync(ctx) {
   return { findings, checks, coverage };
 }
 
-module.exports = { checkSchPcbSync, isAnon };
+module.exports = { checkSchPcbSync, isAnon, boardPairing };

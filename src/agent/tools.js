@@ -44,7 +44,7 @@ const { execFile } = require('child_process');
 
 const { validate, isPlainObject } = require('./schema');
 const { REPO, SandboxError, resolveInRepo, repoRelative } = require('./sandbox');
-const { review, RULES } = require('../engine/review');
+const { review, RULES, RULE_CATEGORY } = require('../engine/review');
 const { TAXONOMY } = require('../../eval/taxonomy');
 const { evaluate } = require('../../eval/matcher');
 const { REGISTRY } = require('../llm/provider');
@@ -267,24 +267,36 @@ const TOOLS = [
     },
     handler() {
       const implemented = Object.keys(RULES);
+      // 规则名不等于类别名：一个类别可以由多条规则覆盖。
+      // 映射缺失就是配置错误 —— 静默忽略会让 describe_rules 谎报能力边界。
+      for (const r of implemented) {
+        if (!RULE_CATEGORY[r]) throw new Error(`规则 ${r} 缺少 RULE_CATEGORY 映射`);
+        if (!TAXONOMY[RULE_CATEGORY[r]]) {
+          throw new Error(`规则 ${r} 映射到未知类别 ${RULE_CATEGORY[r]}`);
+        }
+      }
       const categories = Object.entries(TAXONOMY).map(([key, v]) => ({
         category: key,
         name: v.name,
         desc: v.desc,
         needsDatasheet: v.needsDatasheet,
-        implemented: implemented.includes(key),
+        implemented: implemented.some((r) => RULE_CATEGORY[r] === key),
+        rules: implemented.filter((r) => RULE_CATEGORY[r] === key),
       }));
       return {
         categories,
         implementedRules: implemented,
+        implementedCategories: categories.filter((c) => c.implemented).map((c) => c.category),
         summary: {
           total: categories.length,
           implemented: categories.filter((c) => c.implemented).length,
+          implementedRules: implemented.length,
           notImplemented: categories.filter((c) => !c.implemented).map((c) => c.category),
         },
         note:
           '未实现的类别不会产生结论。若评审问到这些类别，应如实说明未实现，' +
-          '不得用已实现类别的结论去顶替。',
+          '不得用已实现类别的结论去顶替。' +
+          '同一类别可由多条规则覆盖（rules 字段），规则之间互不读对方的结论。',
       };
     },
   },

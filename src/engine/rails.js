@@ -29,6 +29,21 @@ const RAIL_PATTERNS = [
   { re: /^\d+(\.\d+)?\s*V$/i, kind: 'rail' },
   { re: /^V(CC|DD|IN|OUT)[_-]/i, kind: 'rail' },
   { re: /^[A-Z]+[_-]\d+(\.\d+)?V\d*$/i, kind: 'rail' },
+
+  // ---------- 2026-12-25 补：真板语料里漏掉的写法 ----------
+  //
+  // 在 50 块公开板上扫出 13 种「看着是电源轨、却没被识别」的网络名，
+  // 其中 `+3V3` 出现 4 次、`VEE` 出现 4 次。漏识别不是少报一条，
+  // 而是整条轨上的去耦 / 跨压 / 端接检查**全部不执行** —— 属于系统性漏检。
+  //
+  // 只补语义无歧义的写法。语料里同时出现的 VCM / VSA / VSB / VSC / VBIN / +5VKEY
+  // **故意不加**：它们是共模电压、电机相采样一类信号名，加进来会把信号网当电源轨，
+  // 制造新的误报。宁可少认一条轨，不可认错一条轨。
+  { re: /^[+-]\d+V\d+$/i, kind: 'rail' }, // +3V3 / +5V0 / -12V0
+  { re: /^[+-]?\d+(\.\d+)?V\d*V?(CC|DD|IN|OUT)$/i, kind: 'rail' }, // +5VCC / +7.5VCC / +3V3VCC / +5VIN
+  { re: /^[+-]V(CC|DD|IN|OUT)$/i, kind: 'rail' }, // +VIN
+  { re: /^VEE$/i, kind: 'rail' }, // 负电源轨，与 VCC / VDD 对称
+  { re: /^VUSB$/i, kind: 'rail' }, // USB 5V，与已支持的 VBUS 同义
 ];
 
 function isAutoNet(name) {
@@ -45,42 +60,31 @@ function railKind(name) {
 // 返回 { value, evidence }。取不到数值时 evidence 为 unknown，并说明原因。
 function voltageFromName(name) {
   const n = String(name || '');
-  // 形如 3V3 / 1V8 / 5V0
-  let m = n.match(/^(\d+)V(\d+)$/i);
-  if (m) {
-    const v = parseFloat(`${m[1]}.${m[2]}`);
-    return {
+  const NOTE = '依据网络命名约定（设计者在工程中的显式声明）；网络名可能被写错，未经手册或电源规格确认';
+  const named = (v) => ({
+    value: v,
+    evidence: makeEvidence({
+      level: 'verified',
+      kind: 'net-name',
+      source: `网络名 ${n}`,
+      parameter: '标称电压',
       value: v,
-      evidence: makeEvidence({
-        level: 'verified',
-        kind: 'net-name',
-        source: `网络名 ${n}`,
-        parameter: '标称电压',
-        value: v,
-        unit: 'V',
-        note: '依据网络命名约定（设计者在工程中的显式声明）；网络名可能被写错，未经手册或电源规格确认',
-      }),
-    };
-  }
-  // 形如 +5V / 3.3V / 12V
-  m = n.match(/^[+-]?\s*(\d+(?:\.\d+)?)\s*V$/i);
-  if (m) {
-    const v = parseFloat(m[1]);
-    return {
-      value: v,
-      evidence: makeEvidence({
-        level: 'verified',
-        kind: 'net-name',
-        source: `网络名 ${n}`,
-        parameter: '标称电压',
-        value: v,
-        unit: 'V',
-        note: '依据网络命名约定（设计者在工程中的显式声明）；网络名可能被写错，未经手册或电源规格确认',
-      }),
-    };
-  }
-  // VCC / VDD / VCC_IN 等：名字说明它是电源轨，但不含电压值
-  if (/^V(CC|DD|IN|OUT|BUS|SYS|EXT|REF)[_-]?\d*$/i.test(n)) {
+      unit: 'V',
+      note: NOTE,
+    }),
+  });
+
+  // 形如 3V3 / 1V8 / 5V0，以及带极性或轨名后缀的 +3V3 / +3V3VCC / -5V0
+  // 后缀只允许 CC/DD/IN/OUT —— 它们是标准轨名词，不会与信号名混淆。
+  let m = n.match(/^[+-]?(\d+)V(\d+)(?:V?(?:CC|DD|IN|OUT))?$/i);
+  if (m) return named(parseFloat(`${m[1]}.${m[2]}`));
+
+  // 形如 +5V / 3.3V / 12V，以及带轨名后缀的 +5VCC / +7.5VCC / +5VIN
+  m = n.match(/^[+-]?\s*(\d+(?:\.\d+)?)\s*V(?:CC|DD|IN|OUT)?$/i);
+  if (m) return named(parseFloat(m[1]));
+
+  // VCC / VDD / VCC_IN / VEE / VUSB 等：名字说明它是电源轨，但不含电压值
+  if (/^V(CC|DD|IN|OUT|BUS|SYS|EXT|REF|EE|USB)[_-]?\d*$/i.test(n)) {
     return {
       value: null,
       evidence: makeEvidence({

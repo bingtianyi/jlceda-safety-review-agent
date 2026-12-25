@@ -317,14 +317,24 @@ test('list_cases：四个案例，GT 全部已确认，case3 带增量基线', a
   assert.strictEqual(c4.hasDatasheets, true);
 });
 
-test('describe_rules：9 类，4 类已实现，且已实现的都是不读手册的三类加跨电压域', async () => {
+test('describe_rules：9 类，4 类已实现（5 条规则），且已实现的都是不读手册的三类加跨电压域', async () => {
   const d = await ok('describe_rules', {});
   assert.strictEqual(d.summary.total, 9);
   assert.strictEqual(d.summary.implemented, 4);
+  assert.strictEqual(d.summary.implementedRules, 5);
+  // 规则名 ≠ 类别名：decoupling_insufficient 由两条规则共同覆盖
   assert.deepStrictEqual(d.implementedRules, [
     'cross_domain_direct_connect',
     'decoupling_insufficient',
     'missing_termination',
+    'sch_pcb_mismatch',
+    'decoupling_placement_far',
+  ]);
+  // 类别顺序跟随 taxonomy（单一事实来源），不是规则注册顺序
+  assert.deepStrictEqual(d.implementedCategories, [
+    'cross_domain_direct_connect',
+    'missing_termination',
+    'decoupling_insufficient',
     'sch_pcb_mismatch',
   ]);
   assert.ok(d.summary.notImplemented.includes('mos_soa_exceeded'));
@@ -337,6 +347,17 @@ test('describe_rules：9 类，4 类已实现，且已实现的都是不读手�
   assert.strictEqual(byCat.decoupling_insufficient.implemented, true);
   assert.strictEqual(byCat.missing_termination.implemented, true);
   assert.strictEqual(byCat.sch_pcb_mismatch.implemented, true);
+  // 一个类别可以有多条规则，且每条规则都必须映射到已定义类别
+  assert.deepStrictEqual(byCat.decoupling_insufficient.rules, [
+    'decoupling_insufficient',
+    'decoupling_placement_far',
+  ]);
+  for (const r of d.implementedRules) {
+    assert.ok(
+      d.categories.some((c) => c.rules.includes(r)),
+      `规则 ${r} 没有落在任何类别上`
+    );
+  }
   // 唯一读手册的已实现类别仍只有跨电压域
   assert.strictEqual(
     d.categories.filter((c) => c.implemented && c.needsDatasheet).map((c) => c.category).join(','),

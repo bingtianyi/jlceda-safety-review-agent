@@ -30,6 +30,7 @@ const { checkCrossDomain } = require('./rules/cross_domain');
 const { checkDecoupling } = require('./rules/decoupling');
 const { checkTermination } = require('./rules/termination');
 const { checkSchPcbSync } = require('./rules/sch_pcb_sync');
+const { checkDecouplingPlacement } = require('./rules/decoupling_placement');
 const { loadPcb } = require('./pcb');
 const { diffTopology, partition, readDatasheetComponents } = require('./incremental');
 
@@ -41,6 +42,24 @@ const RULES = {
   decoupling_insufficient: checkDecoupling,
   missing_termination: checkTermination,
   sch_pcb_mismatch: checkSchPcbSync,
+  decoupling_placement_far: checkDecouplingPlacement,
+};
+
+// 规则 → 隐患类别。
+//
+// 规则名与类别名**不一定一一对应**：一个类别可以由多条规则共同覆盖。
+// 例：decoupling_insufficient 由两条规则产出 ——
+//     「一颗对地电容都没有」（纯拓扑，可 confirmed）与
+//     「有电容但摆得远」（需 PCB 坐标，只能依据不足）。
+//
+// 因此不能拿 Object.keys(RULES) 当类别清单用（describe_rules 早期就是这么写的），
+// 必须显式映射。多条规则指向同一类别是正常情况，不是配置错误。
+const RULE_CATEGORY = {
+  cross_domain_direct_connect: 'cross_domain_direct_connect',
+  decoupling_insufficient: 'decoupling_insufficient',
+  missing_termination: 'missing_termination',
+  sch_pcb_mismatch: 'sch_pcb_mismatch',
+  decoupling_placement_far: 'decoupling_insufficient',
 };
 
 function loadTopology(caseDir) {
@@ -323,4 +342,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { review, reviewIncremental, runRules, RULES };
+module.exports = { review, reviewIncremental, runRules, RULES, RULE_CATEGORY };
