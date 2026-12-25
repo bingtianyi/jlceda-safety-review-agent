@@ -31,6 +31,7 @@ const { checkDecoupling } = require('./rules/decoupling');
 const { checkTermination } = require('./rules/termination');
 const { checkSchPcbSync } = require('./rules/sch_pcb_sync');
 const { checkDecouplingPlacement } = require('./rules/decoupling_placement');
+const { checkProcessMargin } = require('./rules/process_margin');
 const { loadPcb } = require('./pcb');
 const { diffTopology, partition, readDatasheetComponents } = require('./incremental');
 
@@ -43,6 +44,7 @@ const RULES = {
   missing_termination: checkTermination,
   sch_pcb_mismatch: checkSchPcbSync,
   decoupling_placement_far: checkDecouplingPlacement,
+  process_margin: checkProcessMargin,
 };
 
 // 规则 → 隐患类别。
@@ -60,6 +62,7 @@ const RULE_CATEGORY = {
   missing_termination: 'missing_termination',
   sch_pcb_mismatch: 'sch_pcb_mismatch',
   decoupling_placement_far: 'decoupling_insufficient',
+  process_margin: 'process_margin_insufficient',
 };
 
 function loadTopology(caseDir) {

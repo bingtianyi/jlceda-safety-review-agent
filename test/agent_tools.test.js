@@ -317,11 +317,11 @@ test('list_cases：四个案例，GT 全部已确认，case3 带增量基线', a
   assert.strictEqual(c4.hasDatasheets, true);
 });
 
-test('describe_rules：9 类，4 类已实现（5 条规则），且已实现的都是不读手册的三类加跨电压域', async () => {
+test('describe_rules：10 类，5 类已实现（6 条规则），且已实现的都是不读手册的类别加跨电压域', async () => {
   const d = await ok('describe_rules', {});
-  assert.strictEqual(d.summary.total, 9);
-  assert.strictEqual(d.summary.implemented, 4);
-  assert.strictEqual(d.summary.implementedRules, 5);
+  assert.strictEqual(d.summary.total, 10);
+  assert.strictEqual(d.summary.implemented, 5);
+  assert.strictEqual(d.summary.implementedRules, 6);
   // 规则名 ≠ 类别名：decoupling_insufficient 由两条规则共同覆盖
   assert.deepStrictEqual(d.implementedRules, [
     'cross_domain_direct_connect',
@@ -329,6 +329,7 @@ test('describe_rules：9 类，4 类已实现（5 条规则），且已实现的
     'missing_termination',
     'sch_pcb_mismatch',
     'decoupling_placement_far',
+    'process_margin',
   ]);
   // 类别顺序跟随 taxonomy（单一事实来源），不是规则注册顺序
   assert.deepStrictEqual(d.implementedCategories, [
@@ -336,6 +337,7 @@ test('describe_rules：9 类，4 类已实现（5 条规则），且已实现的
     'missing_termination',
     'decoupling_insufficient',
     'sch_pcb_mismatch',
+    'process_margin_insufficient',
   ]);
   assert.ok(d.summary.notImplemented.includes('mos_soa_exceeded'));
   assert.ok(d.categories.every((c) => typeof c.needsDatasheet === 'boolean'));
@@ -344,14 +346,17 @@ test('describe_rules：9 类，4 类已实现（5 条规则），且已实现的
   assert.strictEqual(byCat.decoupling_insufficient.needsDatasheet, false);
   assert.strictEqual(byCat.missing_termination.needsDatasheet, false);
   assert.strictEqual(byCat.sch_pcb_mismatch.needsDatasheet, false);
+  assert.strictEqual(byCat.process_margin_insufficient.needsDatasheet, false);
   assert.strictEqual(byCat.decoupling_insufficient.implemented, true);
   assert.strictEqual(byCat.missing_termination.implemented, true);
   assert.strictEqual(byCat.sch_pcb_mismatch.implemented, true);
+  assert.strictEqual(byCat.process_margin_insufficient.implemented, true);
   // 一个类别可以有多条规则，且每条规则都必须映射到已定义类别
   assert.deepStrictEqual(byCat.decoupling_insufficient.rules, [
     'decoupling_insufficient',
     'decoupling_placement_far',
   ]);
+  assert.deepStrictEqual(byCat.process_margin_insufficient.rules, ['process_margin']);
   for (const r of d.implementedRules) {
     assert.ok(
       d.categories.some((c) => c.rules.includes(r)),

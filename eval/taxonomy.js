@@ -53,6 +53,14 @@ const TAXONOMY = {
       '典型成因是原理图改动未同步到 PCB。ERC 与 DRC 各自都查不出，只有两侧对账才能发现。',
     needsDatasheet: false,
   },
+  process_margin_insufficient: {
+    name: '工艺边界余量不足',
+    desc:
+      'PCB 实际几何尺寸（线宽、孔径、间距）虽然满足工程自身 DRC 工艺规则的限值，' +
+      '但余量为零或过薄，厂线稍有波动即可能整批报废。' +
+      'DRC 只判合不合规、不判余量还剩多少，因此这一类只有把实测值与工艺限值放在一起看才能发现。',
+    needsDatasheet: false,
+  },
 };
 
 // 严重度权重：用于加权召回率。高危隐患漏检的代价应显著高于低危。
