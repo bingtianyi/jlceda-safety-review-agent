@@ -551,12 +551,20 @@ function holeOf(h) {
 
 // ---------- 工艺限值 ----------
 function matrixLimit(safe, a, b) {
-  if (!safe || !Array.isArray(safe.table) || !Array.isArray(safe.rows) || !Array.isArray(safe.columns)) {
+  if (!safe || !Array.isArray(safe.rows) || !Array.isArray(safe.columns)) {
     return { value: null, reason: '间距矩阵缺失' };
   }
   const rows = safe.rows;
   const cols = safe.columns;
-  const table = safe.table;
+  // 只用已归一到 mm 的矩阵。
+  //
+  // 【为什么不能用 safe.table】
+  // 2026-12-28 在天空星 ODrive 板上实测：自定义配置的安全间距单位是 **mil**，
+  // `tables.1.content` 里 Via×Via 写的是 4（= 4 mil = 0.1016 mm）。
+  // 旧实现读原始 table，把 4 mil 当成 4 mm 判，限值被放大 39.4 倍，
+  // 于是报出十几条「过孔间距 4.16 mm vs 限值 4 mm，余量薄」的假结论。
+  const table = Array.isArray(safe.tableMm) ? safe.tableMm : safe.table;
+  if (!Array.isArray(table)) return { value: null, reason: '间距矩阵缺失' };
   const at = (r, c) => (Array.isArray(table[r]) ? table[r][c] : undefined);
   const ia = rows.indexOf(a);
   const ib = rows.indexOf(b);
@@ -721,9 +729,29 @@ function checkProcessMargin(ctx) {
   const viaOuterMax = L.via ? take('viaOuterMax', L.via.outerMax, '过孔最大外径') : null;
   const holeToHole = take('holeToHole', L.holeToHole, '孔间距 hole2Hole');
 
-  const mTT = L.safeSpacing ? matrixLimit(L.safeSpacing, 'Track', 'Track') : { value: null, reason: '间距矩阵缺失' };
-  const mTV = L.safeSpacing ? matrixLimit(L.safeSpacing, 'Track', 'Via') : { value: null, reason: '间距矩阵缺失' };
-  const mVV = L.safeSpacing ? matrixLimit(L.safeSpacing, 'Via', 'Via') : { value: null, reason: '间距矩阵缺失' };
+  // 走线×走线这一格还要过分支一致性闸：自定义配置按覆铜区域 / 网络类分组，
+  // 分支间取值不同时（extractProcessLimits 会把 trackToTrack 标成 branch-disagreement），
+  // 拿默认分支判全部对象就是拿错标准 —— 一律不判。
+  const branchConflict =
+    L.safeSpacing && L.safeSpacing.trackToTrack && L.safeSpacing.trackToTrack.reason === 'branch-disagreement';
+  if (branchConflict) {
+    coverage.limitsUnavailable.push(
+      '安全间距矩阵的按对象分支取值不一致，导出里拿不到「哪个对象归哪个分支」，因此全部间距项不判'
+    );
+  }
+  const spacingOk = !branchConflict;
+  const mTT =
+    spacingOk && L.safeSpacing
+      ? matrixLimit(L.safeSpacing, 'Track', 'Track')
+      : { value: null, reason: branchConflict ? '分支取值不一致' : '间距矩阵缺失' };
+  const mTV =
+    spacingOk && L.safeSpacing
+      ? matrixLimit(L.safeSpacing, 'Track', 'Via')
+      : { value: null, reason: branchConflict ? '分支取值不一致' : '间距矩阵缺失' };
+  const mVV =
+    spacingOk && L.safeSpacing
+      ? matrixLimit(L.safeSpacing, 'Via', 'Via')
+      : { value: null, reason: branchConflict ? '分支取值不一致' : '间距矩阵缺失' };
   for (const [name, label, r] of [
     ['trackToTrack', '走线×走线间距', mTT],
     ['trackToVia', '走线×过孔间距', mTV],
@@ -888,6 +916,14 @@ function checkProcessMargin(ctx) {
     });
 
   // ---------- 3. 汇总工具 ----------
+  // 分组键只到「检查项 × 层」，不按网络对分。
+  //
+  // 【为什么】
+  // 2026-12-28 在天空星 ODrive 板上实测：整板按工艺下限（4 mil 间距）画，
+  // 走线间隙恰好等于限值的网络对有几十组，按网络对分组会报出 45 条「余量 0%」刷屏。
+  // 评审翻两行就放弃了。改为按「检查项 × 层」聚合后是 2 条，
+  // 每条写明「组内共 N 处，最差的一处是 X」—— 定位信息仍在，结论数量回到可读范围。
+  const groupKey = (item, layer) => `${item}|${layer || '-'}`;
   const groups = new Map();
   const addGroup = (key, entry) => {
     const prev = groups.get(key);
@@ -960,7 +996,12 @@ function checkProcessMargin(ctx) {
         coverage.clearedGroups++;
         continue;
       }
-      addGroup(`trackWidth|${wKey}`, {
+      // 尺寸类按「检查项 × 限值方向」聚合，不按具体尺寸。
+      // 方向必须留在键里：低于最小线宽与高于最大线宽是两类不同的问题。
+      // 具体尺寸进 members —— ODrive 板上过孔孔径同时有 12 mil 与 12.2 mil 两种，
+      // 按尺寸分会报出两条几乎一样的「余量薄」，合并后一条写清「组内共 N 处，最差 X」。
+      const useMin = trackMin !== null && (trackMax === null || actualMm < trackMax);
+      addGroup(groupKey('trackWidth', useMin ? 'min' : 'max'), {
         item: '线宽',
         layer: null,
         nets: [...new Set(ts.map((t) => t.net).filter(Boolean))].sort(),
@@ -1008,7 +1049,8 @@ function checkProcessMargin(ctx) {
         coverage.clearedGroups++;
         continue;
       }
-      addGroup(`${itemKey}|${sKey}`, {
+      const useMinV = minMm !== null && (maxMm === null || actualMm < maxMm);
+      addGroup(groupKey(itemKey, useMinV ? 'min' : 'max'), {
         item: label,
         layer: null,
         nets: [...new Set(vs.map((v) => v.net).filter(Boolean))].sort(),
@@ -1025,7 +1067,6 @@ function checkProcessMargin(ctx) {
   }
 
   // ---------- 6. 间距类 ----------
-  const netKey = (a, b) => [a, b].sort().join(' ~ ');
 
   // 6a. 走线 × 走线（同层、异网络）
   //
@@ -1129,7 +1170,7 @@ function checkProcessMargin(ctx) {
         verdict = (lowerMm - mTT.value) / mTT.value < MARGIN_RATIO ? 'thin' : 'ok';
       } else verdict = 'ambiguous';
 
-      const key = `trackToTrack|${a.layerName}|${netKey(a.net, b.net)}`;
+      const key = groupKey('trackToTrack', a.layerName);
       const member =
         `${a.primitiveId}（${a.net}，线宽 ${a.lineWidth} mil）↔ ${b.primitiveId}（${b.net}，线宽 ${b.lineWidth} mil）`;
       const cornerNote = hit
@@ -1264,7 +1305,7 @@ function checkProcessMargin(ctx) {
         verdict = (lowerMm - mTV.value) / mTV.value < MARGIN_RATIO ? 'thin' : 'ok';
       } else verdict = 'ambiguous';
 
-      const key = `trackToVia|${t.layerName}|${netKey(t.net, v.net)}`;
+      const key = groupKey('trackToVia', t.layerName);
       const member =
         `${t.primitiveId}（${t.net}，线宽 ${t.lineWidth} mil）↔ 过孔 ${v.primitiveId}（${v.net}，外径 ${v.diameter} mil）`;
       const boundsNote =
@@ -1326,7 +1367,7 @@ function checkProcessMargin(ctx) {
       const actualMm = milToMm(gapMil);
       if (actualMm === null) return;
       const verdict = judge(actualMm, mVV.value, null, uncMm);
-      const key = `viaToVia|${netKey(a.net, b.net)}`;
+      const key = groupKey('viaToVia', null);
       const base = {
         item: '过孔×过孔间距',
         layer: null,
@@ -1386,7 +1427,7 @@ function checkProcessMargin(ctx) {
       else verdict = 'on_limit';
 
       const label = (h) => (h.src === 'via' ? `过孔 ${h.id}` : `${h.designator || '自由焊盘'} 焊盘孔 ${h.id}`);
-      const key = `holeToHole|${netKey(a.net || '(无网络)', b.net || '(无网络)')}`;
+      const key = groupKey('holeToHole', null);
       const base = {
         item: '孔×孔间距',
         layer: null,

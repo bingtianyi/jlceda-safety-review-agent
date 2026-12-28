@@ -514,6 +514,73 @@ test('限值一律读工程配置：换一套配置，结论跟着变', () => {
   assert.strictEqual(run({ ...t, rules: narrow }).coverage.violations, 0, '0.05 mm 限值下同样间隙合规');
 });
 
+// ---------- 配置变体（2026-12-28 真板实测） ----------
+
+// 把 RULES 改写成「自定义配置 + mil 单位」—— 与天空星 ODrive 板同构。
+// 这是最危险的一类：读得到，但若不换算，限值会被放大 39.4 倍。
+function milRules() {
+  const K = 1 / 0.0254; // mm → mil
+  const r = JSON.parse(JSON.stringify(RULES));
+  const ss = r.config.Spacing['Safe Spacing'].copperThickness1oz;
+  ss.unit = 'mil';
+  ss.tables = { 1: { status: 1, content: ss.table.map((row) => row.map((v) => v * K)) } };
+  delete ss.table;
+  r.config.Spacing['Other Spacing'].otherClearance.unit = 'mil';
+  r.config.Spacing['Other Spacing'].otherClearance.form.hole2Hole *= K;
+  const tr = r.config.Physics.Track.copperThickness1oz;
+  tr.unit = 'mil';
+  tr.form = { status: 1, data: { 1: { minValue: 0.127 * K, defaultValue: 0.254 * K, maxValue: 2.54 * K } } };
+  const via = r.config.Physics['Via Size'].viaSize;
+  via.unit = 'mil';
+  for (const k of Object.keys(via.form)) via.form[k] *= K;
+  return r;
+}
+
+test('单位换算回归：mil 配置下的限值必须与 mm 配置一致（否则限值被放大 39.4 倍）', () => {
+  // 间隙 3 mil = 0.0762 mm，0.102 mm 限值下应判越限
+  const t = { tracks: [track('a', 'NA', 0, 0, 100, 0, 10), track('b', 'NB', 0, 13, 100, 13, 10)] };
+  const mm = run(t);
+  const mil = run({ ...t, rules: milRules() });
+  assert.strictEqual(mm.coverage.violations, 1);
+  assert.strictEqual(mil.coverage.violations, 1, 'mil 配置下同样间隙也必须判越限');
+  assert.strictEqual(mil.coverage.limits.trackToTrack, mm.coverage.limits.trackToTrack);
+  assert.strictEqual(mil.coverage.limits.trackToVia, mm.coverage.limits.trackToVia);
+  assert.strictEqual(mil.coverage.limits.viaInnerMin, mm.coverage.limits.viaInnerMin);
+  // 若限值被当成 mm 用了 4 而非 0.1016，3 mil 间隙会被判成「余量 97%」
+  assert.ok(mil.coverage.limits.trackToTrack < 0.2, `限值不应被放大：${mil.coverage.limits.trackToTrack}`);
+});
+
+test('按对象分的分支取值不一致时，间距类一律不判（拿默认分支判全部就是拿错标准）', () => {
+  const bad = milRules();
+  const ss = bad.config.Spacing['Safe Spacing'].copperThickness1oz;
+  // 加一个取值不同的按对象分支
+  bad.config.Spacing['Safe Spacing'].Copper_region1 = JSON.parse(JSON.stringify(ss));
+  bad.config.Spacing['Safe Spacing'].Copper_region1.isSetDefault = false;
+  bad.config.Spacing['Safe Spacing'].Copper_region1.tables[1].content[0][0] *= 2;
+
+  // 间隙 3 mil 在默认分支下本应越限
+  const t = { tracks: [track('a', 'NA', 0, 0, 100, 0, 10), track('b', 'NB', 0, 13, 100, 13, 10)] };
+  const r = run({ ...t, rules: bad });
+  assert.strictEqual(r.coverage.violations, 0, '分支不一致时不得判越限');
+  assert.strictEqual(r.findings.length, 0, '分支不一致时不得给出结论');
+  assert.ok(
+    r.coverage.limitsUnavailable.some((x) => /分支/.test(x)),
+    '必须说明为什么不判'
+  );
+});
+
+test('铜厚分支不同不影响判定（当前铜厚已由 isSetDefault 指明）', () => {
+  const two = JSON.parse(JSON.stringify(RULES));
+  const ss = two.config.Spacing['Safe Spacing'].copperThickness1oz;
+  two.config.Spacing['Safe Spacing'].copperThickness2oz = JSON.parse(JSON.stringify(ss));
+  two.config.Spacing['Safe Spacing'].copperThickness2oz.isSetDefault = false;
+  two.config.Spacing['Safe Spacing'].copperThickness2oz.table[0][0] = 0.203;
+
+  const t = { tracks: [track('a', 'NA', 0, 0, 100, 0, 10), track('b', 'NB', 0, 13, 100, 13, 10)] };
+  const r = run({ ...t, rules: two });
+  assert.strictEqual(r.coverage.violations, 1, '铜厚分支不同不应导致不判');
+});
+
 console.log(`\n断言 ${passed} 条通过，${failures.length} 条失败`);
 if (failures.length) {
   console.log('工艺边界余量自检未通过');

@@ -20,6 +20,7 @@
 //   freePads          自由焊盘（不属于任何器件的 Pad，实测带网络，漏了会丢连接）
 //   pours             覆铜边框：网络、层、包围盒
 //   outline           板框：所在层图元与包围盒（板框是单个 Region，取不到轮廓，只取 bbox）
+//                      —— pcb_PrimitiveRegion 的 get/getAll/getAllPrimitiveId 实测全部返回空数组
 //   netLengths        网络总长度（EDA 侧计算值）
 //   stats             统计信息
 //
@@ -117,25 +118,42 @@ const compObjs = (await eda.pcb_PrimitiveComponent.getAll()) || [];
 const components = [];
 let padCount = 0;
 
+// 焊盘包围盒一律取 EDA 侧给的值，不自己解析 pad 数组：
+//   pad 数组有 RECT / ELLIPSE / OVAL / POLYGON 四种形状，POLYGON 无法从参数推出外接矩形；
+//   且 ELLIPSE 的第一个参数语义不明（实测 2.8 与外接直径 110.2 并存）。
+//   pcb_PrimitivePad.get 的详情里**没有** bbox，只有 findPrimitives 的摘要里有。
+const padBoxFound = await findAll({ types: ['ComponentPad'] });
+const padBoxById = new Map();
+for (const it of padBoxFound.items) {
+  if (it.primitiveId && it.bbox) padBoxById.set(it.primitiveId, plain(it.bbox));
+}
+const padBoxMissing = { total: 0, withoutBox: 0 };
+
 for (const c of compObjs) {
   let pads = [];
   try {
     const raw = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.primitiveId)) || [];
-    pads = raw.map((p) => ({
-      padNumber: p.padNumber === undefined ? null : p.padNumber,
-      primitiveId: p.primitiveId || null,
-      net: p.net || null,
-      layer: p.layer === undefined ? null : p.layer,
-      layerName: layerName.get(p.layer) || null,
-      x: p.x === undefined ? null : p.x,
-      y: p.y === undefined ? null : p.y,
-      rotation: p.rotation === undefined ? null : p.rotation,
-      pad: p.pad === undefined ? null : p.pad,
-      hole: p.hole === undefined ? null : p.hole,
-      metallization: p.metallization === undefined ? null : p.metallization,
-      padType: p.padType === undefined ? null : p.padType,
-      maskExpansion: p.solderMaskAndPasteMaskExpansion || null,
-    }));
+    pads = raw.map((p) => {
+      padBoxMissing.total += 1;
+      const box = p.primitiveId ? padBoxById.get(p.primitiveId) || null : null;
+      if (!box) padBoxMissing.withoutBox += 1;
+      return {
+        padNumber: p.padNumber === undefined ? null : p.padNumber,
+        primitiveId: p.primitiveId || null,
+        net: p.net || null,
+        layer: p.layer === undefined ? null : p.layer,
+        layerName: layerName.get(p.layer) || null,
+        x: p.x === undefined ? null : p.x,
+        y: p.y === undefined ? null : p.y,
+        rotation: p.rotation === undefined ? null : p.rotation,
+        pad: p.pad === undefined ? null : p.pad,
+        hole: p.hole === undefined ? null : p.hole,
+        metallization: p.metallization === undefined ? null : p.metallization,
+        padType: p.padType === undefined ? null : p.padType,
+        maskExpansion: p.solderMaskAndPasteMaskExpansion || null,
+        bbox: box,
+      };
+    });
   } catch (e) {
     pads = [];
   }
@@ -319,13 +337,45 @@ for (const n of netNames) {
 }
 
 // ---- 11. 工艺规则（工程当前配置，不硬编码） ----
-let rules = { name: null, config: null, error: null };
+//
+// 【为什么优先用 getCurrentRuleConfiguration】
+// 2026-12-28 实测：`getCurrentRuleConfigurationName()` 能拿到当前配置名，
+// 但 `getRuleConfiguration(该名字)` 对部分配置**返回 undefined** ——
+// 在「USB3.0」「用户自定义配置」这类自定义配置上复现，而同一块板上
+// `getCurrentRuleConfiguration()` 正常返回完整 config（8 个配置段）。
+// 旧实现只走「按名取」，结果自定义配置的板子 `rules.config` 为空，
+// 工艺边界类规则整条静默跳过 —— 看起来像「没问题」，实际是「没查」。
+//
+// 因此：先直接取当前配置；拿不到再按名取；两者都失败才记 error。
+// 另记 `byName` 以便核验两条路径是否一致（不一致本身就是值得留痕的事实）。
+let rules = { name: null, config: null, error: null, source: null };
 try {
   const cfgName = await eda.pcb_Drc.getCurrentRuleConfigurationName();
-  const cfg = cfgName ? await eda.pcb_Drc.getRuleConfiguration(cfgName) : null;
-  rules = { name: cfgName || null, config: cfg ? cfg.config : null, error: null };
+  let cfg = null;
+  let source = null;
+  try {
+    cfg = await eda.pcb_Drc.getCurrentRuleConfiguration();
+    if (cfg && cfg.config) source = 'getCurrentRuleConfiguration';
+  } catch (e) {
+    cfg = null;
+  }
+  if (!cfg || !cfg.config) {
+    const byName = cfgName ? await eda.pcb_Drc.getRuleConfiguration(cfgName) : null;
+    if (byName && byName.config) {
+      cfg = byName;
+      source = 'getRuleConfiguration(name)';
+    } else if (!cfg) {
+      cfg = null;
+    }
+  }
+  rules = {
+    name: (cfg && cfg.name) || cfgName || null,
+    config: cfg ? cfg.config : null,
+    error: cfg ? null : '当前设计规则配置读取失败（getCurrentRuleConfiguration 与按名取均无 config）',
+    source,
+  };
 } catch (e) {
-  rules = { name: null, config: null, error: errText(e) };
+  rules = { name: null, config: null, error: errText(e), source: null };
 }
 
 // ---- 12. 组装 ----
@@ -363,6 +413,7 @@ const pcb = {
     componentCount: components.length,
     componentIdCount: compIds.length,
     padCount,
+    padBoxMissing,
     trackCount: tracks.length,
     trackTotal: lineFound.total,
     trackTruncated: lineDetail.truncated,

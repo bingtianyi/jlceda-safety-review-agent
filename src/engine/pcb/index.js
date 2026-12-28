@@ -209,14 +209,134 @@ function formOf(node) {
   return node && typeof node === 'object' && node.form ? node.form : null;
 }
 
-// 默认铜厚分支：优先 isSetDefault，其次 copperThickness1oz。
+// 默认分支：优先 isSetDefault，其次 copperThickness1oz，最后「只有一个分支就取它」。
+//
+// 【为什么要有单分支兜底】
+// 2026-12-28 实测：自定义配置的分支键可以是 `Default`（ODrive 板），
+// 内置工艺表与部分自定义配置则是 `viaSize` —— 后者既没有 isSetDefault、
+// 也不叫 copperThickness1oz。没有兜底的话这些配置会被判成「取不到限值」，
+// 整条工艺边界检查静默跳过 —— 看起来像「没问题」，实际是「没查」。
+// 只有**恰好一个**分支时才兜底：多个分支都没有标记就是真歧义，宁可不取。
 function defaultBranch(node) {
   if (!node || typeof node !== 'object') return null;
   const keys = Object.keys(node);
   const flagged = keys.find((k) => node[k] && node[k].isSetDefault);
   if (flagged) return { key: flagged, node: node[flagged] };
   if (node.copperThickness1oz) return { key: 'copperThickness1oz', node: node.copperThickness1oz };
+  const real = keys.filter((k) => node[k] && typeof node[k] === 'object');
+  if (real.length === 1) return { key: real[0], node: node[real[0]] };
   return null;
+}
+
+// ---------- 配置变体 ----------
+//
+// 2026-12-28 在四块真实板上实测出**三种**设计规则配置结构，此前只支持第一种：
+//
+//   A. 内置工艺能力表（如 `JLCPCB Capability(Two Layers Board)`）
+//      Track.<分支>.form.{strokeWidthMin, strokeWidthDefault, strokeWidthMax}
+//      Safe Spacing.<分支>.table              单位 mm
+//   B. 自定义配置（铜厚分支，mm）
+//      Track.<分支>.form.data.<n>.{minValue, defaultValue, maxValue}
+//      Safe Spacing.<分支>.tables.<n>.content  单位 mm
+//   C. 自定义配置（规则组分支，mil）
+//      分支键是 `Default` 而不是铜厚名；单位写在分支的 `unit` 字段里，为 mil
+//      —— 取值必须换算，拿 mil 当 mm 会把限值放大 39.4 倍。
+//
+// 三者的**分支键**也不同：A/B 是 copperThickness1oz/2oz，C 是 Default / Plane_Default /
+// Copper_<区域>（按覆铜区域与网络类分组，ODrive 板上有 18 个）。
+//
+// 因此下面三个读取器都不写死结构，先试直接字段，再试 data/tables 包装。
+
+// 分支的单位换算系数。缺省按 mm —— 内置工艺表上原本就没有 unit 字段。
+// 换算用文件顶部已声明的 MIL_TO_MM（0.0254）。
+function unitScale(node, fallbackUnit) {
+  const u = String((node && node.unit) || fallbackUnit || 'mm').toLowerCase();
+  return u === 'mil' ? MIL_TO_MM : 1;
+}
+
+// 取 form.data 里启用的一组（status 非 0）。返回 { key, node } 或 null。
+function enabledDataGroup(form) {
+  if (!form || !form.data || typeof form.data !== 'object') return null;
+  const keys = Object.keys(form.data);
+  const on = keys.find((k) => {
+    const g = form.data[k];
+    return g && typeof g === 'object' && g.status !== 0;
+  });
+  const key = on || keys[0];
+  return key === undefined ? null : { key, node: form.data[key] };
+}
+
+// 「min / default / max」三件套：直接字段或 data 包装，两种写法都认。
+// 返回 { min, default, max }（原始值，未换算）。
+function tripleOf(form) {
+  if (!form) return null;
+  if (typeof form.strokeWidthMin === 'number' || typeof form.strokeWidthMax === 'number') {
+    return {
+      min: form.strokeWidthMin,
+      default: form.strokeWidthDefault,
+      max: form.strokeWidthMax,
+      shape: 'direct',
+    };
+  }
+  const g = enabledDataGroup(form);
+  if (g && g.node && typeof g.node === 'object') {
+    return {
+      min: g.node.minValue,
+      default: g.node.defaultValue,
+      max: g.node.maxValue,
+      shape: `data[${g.key}]`,
+    };
+  }
+  return null;
+}
+
+// 间距矩阵：内置是 `table`，自定义是 `tables.<n>.content`。
+function spacingTableOf(branchNode) {
+  if (!branchNode) return null;
+  if (Array.isArray(branchNode.table) && branchNode.table.length) {
+    return { table: branchNode.table, shape: 'table' };
+  }
+  const tables = branchNode.tables;
+  if (tables && typeof tables === 'object') {
+    const keys = Object.keys(tables);
+    const on = keys.find((k) => tables[k] && tables[k].status !== 0);
+    const key = on || keys[0];
+    if (key !== undefined && tables[key] && Array.isArray(tables[key].content)) {
+      return { table: tables[key].content, shape: `tables[${key}].content` };
+    }
+  }
+  return null;
+}
+
+// 同一配置里**其它分支**的关键值是否与默认分支一致。
+// 不一致说明不同对象适用不同限值，而导出里拿不到「哪个对象归哪个分支」，
+// 此时拿默认分支判所有对象就是拿错标准 —— 因此调用方必须降级而不是照判。
+//
+// 【铜厚分支不算分歧】
+// `copperThickness1oz` / `copperThickness2oz` 是**按铜厚**分的，当前生效哪一个
+// 已由 `isSetDefault` 指明，因此它不构成「哪个对象归哪个分支」的歧义。
+// 真正有歧义的是按对象分的分支：`Plane_*`（内层平面）、`Copper_*`（覆铜区域 / 网络类）——
+// 2026-12-28 在天空星 ODrive 板上实测到 18 个这类分支，取值恰好全部相同，
+// 所以必须**逐个核对**而不是假设它们一致。
+const COPPER_THICKNESS_BRANCH = /^copperThickness/i;
+
+function branchDisagreement(group, pickFn) {
+  if (!group || typeof group !== 'object') return null;
+  const def = defaultBranch(group);
+  if (!def) return null;
+  const base = pickFn(def.node);
+  if (base === null || base === undefined) return null;
+  const diffs = [];
+  const checked = [];
+  for (const [k, node] of Object.entries(group)) {
+    if (k === def.key) continue;
+    if (COPPER_THICKNESS_BRANCH.test(k)) continue;
+    const v = pickFn(node);
+    if (v === null || v === undefined) continue;
+    checked.push(k);
+    if (Math.abs(v - base) > 1e-9) diffs.push({ key: k, value: v });
+  }
+  return { defaultKey: def.key, defaultValue: base, others: diffs, checked };
 }
 
 function extractProcessLimits(rules) {
@@ -240,75 +360,159 @@ function extractProcessLimits(rules) {
   out.available = true;
   out.configName = rules.name || null;
   const cfg = rules.config;
+  // 配置变体与单位如实记下来 —— 评审要能核验「限值是从哪种结构、哪个单位读出来的」
+  out.variant = null;
+  out.units = {};
 
   // 线宽
-  const trackBranch = defaultBranch(cfg.Physics && cfg.Physics.Track);
+  const trackGroup = cfg.Physics && cfg.Physics.Track;
+  const trackBranch = defaultBranch(trackGroup);
   const trackForm = formOf(trackBranch && trackBranch.node);
-  if (trackForm) {
+  const trackTriple = tripleOf(trackForm);
+  if (trackBranch && trackTriple) {
+    const k = unitScale(trackBranch.node);
+    out.units.track = (trackBranch.node && trackBranch.node.unit) || 'mm';
     out.track = {
       copper: trackBranch.key,
-      min: pickSane(trackForm.strokeWidthMin, 'trackWidth'),
-      default: pickSane(trackForm.strokeWidthDefault, 'trackWidth'),
-      max: pickSane(trackForm.strokeWidthMax, 'trackWidth'),
+      shape: trackTriple.shape,
+      min: pickSane(typeof trackTriple.min === 'number' ? trackTriple.min * k : trackTriple.min, 'trackWidth'),
+      default: pickSane(typeof trackTriple.default === 'number' ? trackTriple.default * k : trackTriple.default, 'trackWidth'),
+      max: pickSane(typeof trackTriple.max === 'number' ? trackTriple.max * k : trackTriple.max, 'trackWidth'),
     };
+    if (trackTriple.shape !== 'direct') out.variant = 'custom-data';
   }
 
-  // 过孔
-  const viaForm = formOf(cfg.Physics && cfg.Physics['Via Size'] && cfg.Physics['Via Size'].viaSize);
-  if (viaForm) {
+  // 过孔。旧实现写死 `viaSize` 键，而自定义配置的键可能是 `Default`。
+  const viaGroup = cfg.Physics && cfg.Physics['Via Size'];
+  const viaBranch = defaultBranch(viaGroup);
+  const viaForm = formOf(viaBranch && viaBranch.node);
+  if (viaBranch && viaForm) {
+    const k = unitScale(viaBranch.node);
+    out.units.via = (viaBranch.node && viaBranch.node.unit) || 'mm';
+    const sc = (v) => (typeof v === 'number' ? v * k : v);
     out.via = {
-      innerMin: pickSane(viaForm.viaInnerdiameterMin, 'viaInner'),
-      innerDefault: pickSane(viaForm.viaInnerdiameterDefault, 'viaInner'),
-      innerMax: pickSane(viaForm.viaInnerdiameterMax, 'viaInner'),
-      outerMin: pickSane(viaForm.viaOuterdiameterMin, 'viaOuter'),
-      outerDefault: pickSane(viaForm.viaOuterdiameterDefault, 'viaOuter'),
-      outerMax: pickSane(viaForm.viaOuterdiameterMax, 'viaOuter'),
+      copper: viaBranch.key,
+      innerMin: pickSane(sc(viaForm.viaInnerdiameterMin), 'viaInner'),
+      innerDefault: pickSane(sc(viaForm.viaInnerdiameterDefault), 'viaInner'),
+      innerMax: pickSane(sc(viaForm.viaInnerdiameterMax), 'viaInner'),
+      outerMin: pickSane(sc(viaForm.viaOuterdiameterMin), 'viaOuter'),
+      outerDefault: pickSane(sc(viaForm.viaOuterdiameterDefault), 'viaOuter'),
+      outerMax: pickSane(sc(viaForm.viaOuterdiameterMax), 'viaOuter'),
     };
   }
 
-  // 差分对
-  const dpForm = formOf(
-    cfg.Physics && cfg.Physics['Differential Pair'] && cfg.Physics['Differential Pair'].differentialPair
-  );
+  // 差分对。长度公差有独立的 toleranceUnit（实测 ODrive 板上写成 'mil'），
+  // 线宽与间距在自定义配置里包在 strokeWidthTables / diffPairSpacingTables 里。
+  const dpBranch =
+    (cfg.Physics && cfg.Physics['Differential Pair'] && cfg.Physics['Differential Pair'].differentialPair) ||
+    (defaultBranch(cfg.Physics && cfg.Physics['Differential Pair']) || {}).node ||
+    null;
+  const dpForm = formOf(dpBranch);
   if (dpForm) {
+    const k = unitScale(dpBranch);
+    const tolK = unitScale(dpBranch, dpForm.toleranceUnit);
+    out.units.diffPair = (dpBranch && dpBranch.unit) || 'mm';
+    out.units.diffPairTolerance = dpForm.toleranceUnit || (dpBranch && dpBranch.unit) || 'mm';
+    const widthT = tripleOf(dpForm.strokeWidthTables ? { data: dpForm.strokeWidthTables.data } : null);
+    const spT = tripleOf(dpForm.diffPairSpacingTables ? { data: dpForm.diffPairSpacingTables.data } : null);
+    const sc = (v) => (typeof v === 'number' ? v * k : v);
     out.diffPair = {
-      lengthTolerance: pickSane(dpForm.differentailPairLenTolerMax, 'lengthTolerance'),
-      spacingMin: pickSane(dpForm.differentailPairSpacingMin, 'diffPairSpacing'),
-      spacingDefault: pickSane(dpForm.differentailPairSpacingDefault, 'diffPairSpacing'),
-      widthMin: pickSane(dpForm.strokeWidthMin, 'trackWidth'),
-      widthDefault: pickSane(dpForm.strokeWidthDefault, 'trackWidth'),
-      widthMax: pickSane(dpForm.strokeWidthMax, 'trackWidth'),
+      lengthTolerance: pickSane(
+        typeof dpForm.differentailPairLenTolerMax === 'number'
+          ? dpForm.differentailPairLenTolerMax * tolK
+          : dpForm.differentailPairLenTolerMax,
+        'lengthTolerance'
+      ),
+      spacingMin: pickSane(
+        spT ? sc(spT.min) : sc(dpForm.differentailPairSpacingMin),
+        'diffPairSpacing'
+      ),
+      spacingDefault: pickSane(
+        spT ? sc(spT.default) : sc(dpForm.differentailPairSpacingDefault),
+        'diffPairSpacing'
+      ),
+      widthMin: pickSane(widthT ? sc(widthT.min) : sc(dpForm.strokeWidthMin), 'trackWidth'),
+      widthDefault: pickSane(
+        widthT ? sc(widthT.default) : sc(dpForm.strokeWidthDefault),
+        'trackWidth'
+      ),
+      widthMax: pickSane(widthT ? sc(widthT.max) : sc(dpForm.strokeWidthMax), 'trackWidth'),
     };
   }
 
   // 孔间距
-  const otherForm = formOf(
-    cfg.Spacing && cfg.Spacing['Other Spacing'] && cfg.Spacing['Other Spacing'].otherClearance
-  );
+  const otherGroup = cfg.Spacing && cfg.Spacing['Other Spacing'];
+  const otherBranch =
+    (otherGroup && otherGroup.otherClearance) || (defaultBranch(otherGroup) || {}).node || null;
+  const otherForm = formOf(otherBranch);
   if (otherForm) {
-    out.holeToHole = pickSane(otherForm.hole2Hole, 'clearance');
+    const k = unitScale(otherBranch);
+    out.units.holeToHole = (otherBranch && otherBranch.unit) || 'mm';
+    out.holeToHole = pickSane(
+      typeof otherForm.hole2Hole === 'number' ? otherForm.hole2Hole * k : otherForm.hole2Hole,
+      'clearance'
+    );
   }
 
-  // 安全间距矩阵：只取 Track×Track 这一格（矩阵第一行第一列）
-  const safeBranch = defaultBranch(cfg.Spacing && cfg.Spacing['Safe Spacing']);
-  if (safeBranch && Array.isArray(safeBranch.node.table) && safeBranch.node.table.length) {
-    const first = safeBranch.node.table[0];
+  // 安全间距矩阵。取默认分支；但**必须核对其它分支是否与它一致** ——
+  // 自定义配置按覆铜区域 / 网络类分组（ODrive 板上 18 个分支），
+  // 分支间取值不同时，导出里拿不到「哪个对象归哪个分支」，拿默认分支判全部就是拿错标准。
+  const safeGroup = cfg.Spacing && cfg.Spacing['Safe Spacing'];
+  const safeBranch = defaultBranch(safeGroup);
+  const safeTable = spacingTableOf(safeBranch && safeBranch.node);
+  if (safeBranch && safeTable) {
+    const k = unitScale(safeBranch.node);
+    out.units.safeSpacing = (safeBranch.node && safeBranch.node.unit) || 'mm';
+    const first = safeTable.table[0];
+    const rawTT = Array.isArray(first) ? first[0] : null;
+
+    // 其它分支的 Track×Track 是否与默认分支一致
+    const disagree = branchDisagreement(safeGroup, (node) => {
+      const t = spacingTableOf(node);
+      if (!t) return null;
+      const f = t.table[0];
+      const v = Array.isArray(f) ? f[0] : null;
+      return typeof v === 'number' ? v * unitScale(node) : null;
+    });
+
     out.safeSpacing = {
       copper: safeBranch.key,
-      trackToTrack: pickSane(Array.isArray(first) ? first[0] : null, 'clearance'),
+      shape: safeTable.shape,
+      branchCount: Object.keys(safeGroup || {}).length,
+      trackToTrack:
+        disagree && disagree.others.length
+          ? { value: null, suspicious: true, reason: 'branch-disagreement' }
+          : pickSane(typeof rawTT === 'number' ? rawTT * k : rawTT, 'clearance'),
       columns: safeBranch.node.column,
       rows: safeBranch.node.row,
-      table: safeBranch.node.table,
+      table: safeTable.table,
+      // 矩阵本身按 mm 归一后交出去，规则侧不再关心原始单位
+      tableMm: safeTable.table.map((row) =>
+        Array.isArray(row) ? row.map((v) => (typeof v === 'number' ? v * k : v)) : row
+      ),
     };
+    if (disagree && disagree.others.length) {
+      out.warnings.push(
+        `安全间距矩阵有 ${disagree.others.length} 个按对象分的分支与默认分支 ${disagree.defaultKey} 的 ` +
+          `Track×Track 不一致（默认 ${disagree.defaultValue}，如 ${disagree.others[0].key}=${disagree.others[0].value}）` +
+          ' —— 导出里拿不到「哪个对象归哪个分支」，因此不拿默认分支判全部'
+      );
+    }
+    if (safeTable.shape !== 'table') out.variant = out.variant || 'custom-tables';
   }
 
   // 阻焊 / 钢网扩张。实测这两组里混着讲不通的值（如 -25.4），
   // 因此逐字段过一遍量级校验，被排除的字段会进 warnings。
   const maskGroup = (groupName, nodeName) => {
-    const form = formOf(cfg.Expansion && cfg.Expansion[groupName] && cfg.Expansion[groupName][nodeName]);
+    const g = cfg.Expansion && cfg.Expansion[groupName];
+    const branch = (g && g[nodeName]) || (defaultBranch(g) || {}).node || null;
+    const form = formOf(branch);
     if (!form) return null;
+    const k = unitScale(branch);
     const picked = {};
-    for (const [k, v] of Object.entries(form)) picked[k] = pickSane(v, 'maskExpansion');
+    for (const [key, v] of Object.entries(form)) {
+      picked[key] = pickSane(typeof v === 'number' ? v * k : v, 'maskExpansion');
+    }
     return picked;
   };
   out.solderMask = maskGroup('Solder Mask Expansion', 'solderMaskExpansion');

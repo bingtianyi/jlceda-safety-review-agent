@@ -424,6 +424,200 @@ test('工艺边界：缺配置时不适用，并给出警告而不是抛错', ()
   assert.strictEqual(p2.available, false);
 });
 
+// ---------- 配置变体（2026-12-28 实测新增） ----------
+//
+// 真实板上存在三种设计规则配置结构，此前只支持第一种。
+// 最危险的不是「读不到」而是「读到了但单位错」—— mil 当 mm 会把限值放大 39.4 倍。
+
+// 变体 B：自定义配置（铜厚分支 + data / tables 包装，mm）
+const CUSTOM_MM = {
+  name: '自定义配置',
+  config: {
+    Spacing: {
+      'Safe Spacing': {
+        copperThickness1oz: {
+          isSetDefault: true,
+          unit: 'mm',
+          row: ['Track', 'Via', 'Hole'],
+          column: ['Track', 'Via'],
+          tables: { 1: { status: 1, content: [[0.102], [0.152, 0.152], [0.3, 0.3, 0.3]] } },
+        },
+      },
+      'Other Spacing': { otherClearance: { form: { hole2Hole: 0.3 }, unit: 'mm' } },
+    },
+    Physics: {
+      Track: {
+        copperThickness1oz: {
+          isSetDefault: true,
+          unit: 'mm',
+          form: { status: 1, data: { 1: { minValue: 0.127, defaultValue: 0.254, maxValue: 2.54 } } },
+        },
+      },
+      'Via Size': {
+        viaSize: {
+          unit: 'mm',
+          form: {
+            viaInnerdiameterMin: 0.3,
+            viaInnerdiameterMax: 6.3,
+            viaInnerdiameterDefault: 0.305,
+            viaOuterdiameterMin: 0.5,
+            viaOuterdiameterMax: 10,
+            viaOuterdiameterDefault: 0.61,
+          },
+        },
+      },
+      'Differential Pair': {
+        differentialPair: {
+          unit: 'mm',
+          form: {
+            differentailPairLenTolerMax: 0.254,
+            toleranceUnit: 'mm',
+            strokeWidthTables: { data: { 1: { minValue: 0.127, defaultValue: 0.254, maxValue: 2.54 } } },
+            diffPairSpacingTables: { data: { 1: { minValue: 0.152, defaultValue: 0.152, maxValue: null } } },
+          },
+        },
+      },
+    },
+  },
+};
+
+// 变体 C：自定义配置（规则组分支 Default，单位 mil）
+const CUSTOM_MIL = {
+  name: '用户自定义配置',
+  config: {
+    Spacing: {
+      'Safe Spacing': {
+        Default: {
+          isSetDefault: true,
+          unit: 'mil',
+          row: ['Track', 'Via', 'Hole'],
+          column: ['Track', 'Via'],
+          tables: { 1: { status: 1, content: [[4], [6, 6], [11.811, 11.811, 11.811]] } },
+        },
+        // 按对象分的分支，值与默认分支相同
+        Copper_gge36994: {
+          unit: 'mil',
+          row: ['Track', 'Via', 'Hole'],
+          column: ['Track', 'Via'],
+          tables: { 1: { status: 1, content: [[4], [6, 6], [11.811, 11.811, 11.811]] } },
+        },
+      },
+      'Other Spacing': { otherClearance: { form: { hole2Hole: 0 }, unit: 'mil' } },
+    },
+    Physics: {
+      Track: {
+        Default: {
+          isSetDefault: true,
+          unit: 'mil',
+          form: { status: 1, data: { 1: { minValue: 4, defaultValue: 4, maxValue: 1000 } } },
+        },
+      },
+      'Via Size': {
+        Default: {
+          unit: 'mil',
+          form: {
+            viaInnerdiameterMin: 12,
+            viaInnerdiameterMax: 2362,
+            viaInnerdiameterDefault: 12,
+            viaOuterdiameterMin: 20,
+            viaOuterdiameterMax: 3938,
+            viaOuterdiameterDefault: 20,
+          },
+        },
+      },
+      'Differential Pair': {
+        differentialPair: {
+          unit: 'mil',
+          form: {
+            differentailPairLenTolerMax: 10,
+            toleranceUnit: 'mil',
+            strokeWidthTables: { data: { 1: { minValue: 5, defaultValue: 10, maxValue: 100 } } },
+            diffPairSpacingTables: { data: { 1: { minValue: 6, defaultValue: 6, maxValue: null } } },
+          },
+        },
+      },
+    },
+  },
+};
+
+test('变体 B：form.data / tables.content 包装也能读出限值', () => {
+  const p = extractProcessLimits(CUSTOM_MM);
+  assert.strictEqual(p.available, true);
+  assert.strictEqual(p.track.min.value, 0.127);
+  assert.strictEqual(p.track.max.value, 2.54);
+  assert.strictEqual(p.track.shape, 'data[1]');
+  assert.strictEqual(usableLimit(p.via.innerMin), 0.3);
+  assert.strictEqual(usableLimit(p.safeSpacing.trackToTrack), 0.102);
+  assert.strictEqual(p.safeSpacing.shape, 'tables[1].content');
+  assert.strictEqual(usableLimit(p.holeToHole), 0.3);
+  assert.strictEqual(usableLimit(p.diffPair.lengthTolerance), 0.254);
+  assert.strictEqual(usableLimit(p.diffPair.spacingMin), 0.152);
+  assert.strictEqual(usableLimit(p.diffPair.widthMin), 0.127);
+});
+
+test('变体 C：mil 单位必须折成 mm —— 4 mil 是 0.1016 mm，不是 4 mm', () => {
+  const p = extractProcessLimits(CUSTOM_MIL);
+  assert.strictEqual(p.units.track, 'mil');
+  // 4 mil × 0.0254 = 0.1016 mm
+  assert.ok(Math.abs(usableLimit(p.track.min) - 0.1016) < 1e-9, `线宽下限应为 0.1016 mm，实得 ${usableLimit(p.track.min)}`);
+  // 12 mil × 0.0254 = 0.3048 mm
+  assert.ok(Math.abs(usableLimit(p.via.innerMin) - 0.3048) < 1e-9, `过孔内径下限应为 0.3048 mm，实得 ${usableLimit(p.via.innerMin)}`);
+  assert.ok(Math.abs(usableLimit(p.via.outerMin) - 0.508) < 1e-9);
+  // 间距矩阵整体归一
+  assert.ok(Math.abs(usableLimit(p.safeSpacing.trackToTrack) - 0.1016) < 1e-9);
+  assert.strictEqual(p.safeSpacing.tableMm[1][1], 6 * 0.0254);
+  // 差分对长度公差有独立的 toleranceUnit
+  assert.ok(Math.abs(usableLimit(p.diffPair.lengthTolerance) - 0.254) < 1e-9);
+  // 单位换算后必须仍过一遍量级校验：1000 mil = 25.4 mm 超出线宽上限区间
+  assert.strictEqual(usableLimit(p.track.max), null);
+  assert.ok(p.warnings.some((w) => /track\.max/.test(w)));
+});
+
+test('变体 C：hole2Hole = 0 是「未配置」，必须被排除而不是当成 0 mm 限值', () => {
+  const p = extractProcessLimits(CUSTOM_MIL);
+  assert.strictEqual(usableLimit(p.holeToHole), null);
+});
+
+test('按对象分的分支取值一致 → 可用；不一致 → 限值不可用并给出警告', () => {
+  // 一致：CUSTOM_MIL 的 Copper_gge36994 与 Default 同值
+  const ok = extractProcessLimits(CUSTOM_MIL);
+  assert.notStrictEqual(usableLimit(ok.safeSpacing.trackToTrack), null);
+
+  // 不一致：改掉一个按对象分的分支
+  const bad = JSON.parse(JSON.stringify(CUSTOM_MIL));
+  bad.config.Spacing['Safe Spacing'].Copper_gge36994.tables[1].content[0][0] = 8;
+  const p = extractProcessLimits(bad);
+  assert.strictEqual(usableLimit(p.safeSpacing.trackToTrack), null);
+  assert.ok(p.warnings.some((w) => /按对象分的分支/.test(w)), '必须说明为什么不判');
+});
+
+test('铜厚分支之间的差异不算分歧 —— 当前铜厚已由 isSetDefault 指明', () => {
+  const r = JSON.parse(JSON.stringify(REAL_RULES));
+  // 2oz 分支的 Track×Track 与 1oz 不同，这在真实配置里是常态
+  const p = extractProcessLimits(r);
+  assert.notStrictEqual(
+    usableLimit(p.safeSpacing.trackToTrack),
+    null,
+    '铜厚分支不同不应导致限值不可用'
+  );
+});
+
+test('多个分支都没有 isSetDefault 时不猜', () => {
+  const r = JSON.parse(JSON.stringify(CUSTOM_MIL));
+  delete r.config.Spacing['Safe Spacing'].Default.isSetDefault;
+  const p = extractProcessLimits(r);
+  // 两个分支都没有标记 → defaultBranch 不猜 → safeSpacing 整体拿不到
+  assert.strictEqual(p.safeSpacing, null);
+});
+
+test('只有一个分支且无 isSetDefault 时取它（无歧义）', () => {
+  const r = JSON.parse(JSON.stringify(REAL_RULES));
+  delete r.config.Physics['Via Size'].viaSize.isSetDefault;
+  // Via Size 只有一个分支 viaSize，没有 isSetDefault 也没有 copperThickness1oz
+  const p = extractProcessLimits(r);
+  assert.strictEqual(usableLimit(p.via.innerMin), 0.3);
+});
+
 // ---------- 汇总 ----------
 console.log('');
 console.log(`断言 ${passed} 条通过，${failures.length} 条失败`);
